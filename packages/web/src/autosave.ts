@@ -2,7 +2,8 @@
  * Launch-to-launch continuity: the working session is silently
  * persisted (localStorage, best-effort) and restored on the next
  * launch, so reopening the app lands where the user left it — robots,
- * field, delays, and (via its own pref) the 2D/3D choice. Without this,
+ * field, delays, check conditions, route warnings, and (via its own pref)
+ * the 2D/3D choice. Without this,
  * a user who quit in 3D reopened to the welcome page and read it as
  * "3D is not remembered" (user report 2026-10-02).
  *
@@ -14,6 +15,8 @@ import {
   deserializeSession,
   serializeSession,
   type FieldPackage,
+  type SessionCheckConditions,
+  type SessionCheckState,
   type SessionTrajectory,
 } from '@pathblender/core';
 import { isExampleRobot } from './example-robot';
@@ -38,6 +41,7 @@ export interface AutosavedSession {
   fieldId: string;
   field?: FieldPackage;
   robots: SessionTrajectory[];
+  checks: SessionCheckState;
   ui?: SessionUiState;
 }
 
@@ -70,10 +74,12 @@ function autosaveText(
   customField: FieldPackage | undefined,
   ui: SessionUiState | undefined,
   stripAllLibraries: boolean,
+  checkConditions: SessionCheckConditions | undefined,
 ): string {
   const text = serializeSession(sts, fieldId, customField, {
     pretty: false,
     omitRouteOptions: stripAllLibraries ? () => true : isExampleRobot,
+    checkConditions,
   });
   if (!ui) return text;
   const file = JSON.parse(text) as Record<string, unknown>;
@@ -99,6 +105,7 @@ export function saveAutosave(
   fieldId: string,
   customField?: FieldPackage,
   ui?: SessionUiState,
+  checkConditions?: SessionCheckConditions,
 ): AutosaveStatus {
   if (sts.length === 0) {
     try {
@@ -110,7 +117,7 @@ export function saveAutosave(
   }
   for (const stripAllLibraries of [false, true]) {
     try {
-      localStorage.setItem(KEY, autosaveText(sts, fieldId, customField, ui, stripAllLibraries));
+      localStorage.setItem(KEY, autosaveText(sts, fieldId, customField, ui, stripAllLibraries, checkConditions));
       return 'saved';
     } catch {
       /* quota: retry with the smaller shape */

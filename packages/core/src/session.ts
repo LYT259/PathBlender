@@ -7,7 +7,7 @@
 import type { Alliance, Pose2d, RobotGeometry, Trajectory, TrajectorySample } from './types';
 import { sampleTrajectory } from './math';
 import { TIMING_SOURCE_VALUES } from './types';
-import { makeCustomField } from './field';
+import { FIELDS, makeCustomField } from './field';
 import type { RobotProfile } from './parsers/robot-profile';
 import { resolveSequence, sampleSequenceState, type AutoSequence } from './auto-sequence';
 
@@ -196,6 +196,31 @@ const APP_MARKER = 'pathblender';
  */
 const LEGACY_APP_MARKER = 'ghpathblender';
 
+export const SESSION_TOLERANCE_MAX_S = 1;
+
+export type SessionFieldVariant = 'welded' | 'andymark';
+
+export interface SessionCheckConditions {
+  /** Finite start tolerance in seconds, from 0 through SESSION_TOLERANCE_MAX_S. */
+  toleranceS: number;
+  /** AndyMark is restored only when the session field carries that variant. */
+  fieldVariant: SessionFieldVariant;
+}
+
+export type SessionCheckIssue =
+  | 'checks-missing'
+  | 'checks-invalid'
+  | 'tolerance-missing'
+  | 'tolerance-invalid'
+  | 'field-variant-missing'
+  | 'field-variant-invalid'
+  | 'field-variant-not-applicable';
+
+export interface SessionCheckState extends SessionCheckConditions {
+  /** Machine-readable missing/invalid/fallback signals for the restore UI. */
+  issues: SessionCheckIssue[];
+}
+
 export interface SessionFileV1 {
   app: typeof APP_MARKER;
   version: 1;
@@ -212,6 +237,7 @@ export interface SessionFileV1 {
     aprilTags?: import('./april-tags').AprilTag[];
   };
   savedAt: string;
+  checks?: SessionCheckConditions;
   robots: Array<{
     /** Stable trajectory id, kept across save/load (v1.6+); older files lack it. */
     id?: string;
@@ -238,6 +264,8 @@ export interface SessionFileV1 {
     geometrySource: Trajectory['geometrySource'];
     moduleLocations: Trajectory['moduleLocations'];
     events: Trajectory['events'];
+    /** Non-fatal warnings; absent on sessions saved before #431. */
+    warnings?: Trajectory['warnings'];
     /** Uncovered spans (wpilog imports; absent on older files). */
     gaps?: Trajectory['gaps'];
     samples: Trajectory['samples'];
@@ -269,6 +297,8 @@ export interface SessionFileV1 {
 export interface SessionSerializeOptions {
   /** Two-space indent (the shipped-file shape) or compact text. */
   pretty?: boolean;
+  /** Check conditions shared by manual saves, autosaves and package entries. */
+  checkConditions?: SessionCheckConditions;
   /** Leave a robot's route library out — the autosave slot uses this for
    * libraries the restore path regenerates anyway, and as a quota fallback. */
   omitRouteOptions?: (st: SessionTrajectory) => boolean;
@@ -299,6 +329,12 @@ export function serializeSession(
           }
         : undefined,
     savedAt: new Date().toISOString(),
+    checks: options.checkConditions
+      ? {
+          toleranceS: options.checkConditions.toleranceS,
+          fieldVariant: options.checkConditions.fieldVariant,
+        }
+      : undefined,
     robots: sts.map((st) => ({
       id: st.trajectory.id,
       name: st.trajectory.name,
@@ -326,6 +362,7 @@ export function serializeSession(
       geometrySource: st.trajectory.geometrySource,
       moduleLocations: st.trajectory.moduleLocations,
       events: st.trajectory.events,
+      warnings: st.trajectory.warnings,
       gaps: st.trajectory.gaps,
       samples: st.trajectory.samples,
       massKG: st.trajectory.massKG,
@@ -343,6 +380,7 @@ export function deserializeSession(text: string): {
   fieldId: string;
   field?: import('./field').FieldPackage;
   robots: SessionTrajectory[];
+  checks: SessionCheckState;
 } {
   const root = JSON.parse(text) as Record<string, unknown>;
   if ((root.app !== APP_MARKER && root.app !== LEGACY_APP_MARKER) || root.version !== 1) {
@@ -381,13 +419,13 @@ export function deserializeSession(text: string): {
       moduleLocations: r.moduleLocations,
       events: r.events,
       gaps: readGaps(r.gaps),
-      warnings: [],
+      warnings: readWarnings(r.warnings),
       massKG: typeof r.massKG === 'number' && Number.isFinite(r.massKG) ? r.massKG : undefined,
       holonomic: typeof r.holonomic === 'boolean' ? r.holonomic : undefined,
       timingSource: readTimingSource(r.timingSource),
-      editable: r.editable,
+      editable: readEditable(r.editable),
       edited: r.edited,
-      original: r.original,
+      original: readOriginal(r.original),
     };
     return {
       trajectory: traj,
@@ -403,13 +441,118 @@ export function deserializeSession(text: string): {
       sequence,
     } satisfies SessionTrajectory;
   });
-  return { fieldId: v.fieldId, field: customField, robots };
+  return { fieldId: v.fieldId, field: customField, robots, checks: readCheckConditions(v.checks, v.fieldId) };
+}
+
+function readCheckConditions(value: unknown, fieldId: string): SessionCheckState {
+  if (value === undefined) {
+    return { toleranceS: 0, fieldVariant: 'welded', issues: ['checks-missing'] };
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { toleranceS: 0, fieldVariant: 'welded', issues: ['checks-invalid'] };
+  }
+
+  const raw = value as Record<string, unknown>;
+  const issues: SessionCheckIssue[] = [];
+  let toleranceS = 0;
+  let fieldVariant: SessionFieldVariant = 'welded';
+
+  if (raw.toleranceS === undefined) {
+    issues.push('tolerance-missing');
+  } else if (typeof raw.toleranceS === 'number' && Number.isFinite(raw.toleranceS) &&
+    raw.toleranceS >= 0 && raw.toleranceS <= SESSION_TOLERANCE_MAX_S) {
+    toleranceS = raw.toleranceS;
+  } else {
+    issues.push('tolerance-invalid');
+  }
+
+  if (raw.fieldVariant === undefined) {
+    issues.push('field-variant-missing');
+  } else if (raw.fieldVariant !== 'welded' && raw.fieldVariant !== 'andymark') {
+    issues.push('field-variant-invalid');
+  } else if (raw.fieldVariant === 'andymark' &&
+    !FIELDS.find((field) => field.id === fieldId)?.aprilTagsAndyMark) {
+    issues.push('field-variant-not-applicable');
+  } else {
+    fieldVariant = raw.fieldVariant;
+  }
+
+  return { toleranceS, fieldVariant, issues };
 }
 
 function validGeometry(value: RobotGeometry | undefined): boolean {
   return !!value && Number.isFinite(value.lengthM) && value.lengthM > 0 &&
     Number.isFinite(value.widthM) && value.widthM > 0 &&
     Number.isFinite(value.offsetX) && Number.isFinite(value.offsetY);
+}
+
+const SESSION_WARNING_LIMIT = 64;
+const SESSION_WARNING_TEXT_LIMIT = 500;
+
+function readWarnings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const warnings: string[] = [];
+  for (const candidate of value) {
+    if (typeof candidate !== 'string') continue;
+    const text = candidate
+      .replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '')
+      .trim();
+    if (!text) continue;
+    const bounded = Array.from(text).slice(0, SESSION_WARNING_TEXT_LIMIT).join('');
+    if (!warnings.includes(bounded)) warnings.push(bounded);
+    if (warnings.length === SESSION_WARNING_LIMIT) break;
+  }
+  return warnings;
+}
+
+function readParsedPath<T extends { parseWarnings: string[] }>(path: T): T {
+  return { ...path, parseWarnings: readWarnings(path.parseWarnings) };
+}
+
+function readEditable(value: Trajectory['editable']): Trajectory['editable'] {
+  if (!value || typeof value !== 'object') return undefined;
+  if (value.kind === 'pathplanner' && value.path && typeof value.path === 'object') {
+    return { ...value, path: readParsedPath(value.path) };
+  }
+  if (value.kind === 'pathplanner-auto' && value.auto && typeof value.auto === 'object' &&
+    value.auto.paths && typeof value.auto.paths === 'object') {
+    return {
+      ...value,
+      auto: {
+        ...value.auto,
+        commandWarnings: readWarnings(value.auto.commandWarnings),
+        paths: Object.fromEntries(Object.entries(value.auto.paths).map(([name, path]) => [
+          name,
+          readParsedPath(path),
+        ])),
+      },
+    };
+  }
+  return value;
+}
+
+function readOriginal(value: Trajectory['original']): Trajectory['original'] {
+  if (!value || typeof value !== 'object') return undefined;
+  return {
+    ...value,
+    editable: readEditable(value.editable) ?? value.editable,
+    warnings: readWarnings(value.warnings),
+    timingSource: readTimingSource(value.timingSource),
+  };
+}
+
+function readStoredTrajectory(trajectory: Trajectory): Trajectory {
+  return {
+    ...trajectory,
+    warnings: readWarnings(trajectory.warnings),
+    timingSource: readTimingSource(trajectory.timingSource),
+    editable: readEditable(trajectory.editable),
+    original: readOriginal(trajectory.original),
+    regenFrom: trajectory.regenFrom
+      ? { ...trajectory.regenFrom, path: readParsedPath(trajectory.regenFrom.path) }
+      : undefined,
+  };
 }
 
 /**
@@ -471,17 +614,17 @@ function readRouteOptions(value: SessionRouteOption[] | undefined): SessionRoute
       !validGeometry(t.geometry) || !Array.isArray(t.moduleLocations) || t.moduleLocations.some((m) =>
         !m || !Number.isFinite(m.x) || !Number.isFinite(m.y)) ||
       !Array.isArray(t.events) || t.events.some((e) => !e || typeof e.name !== 'string' || !Number.isFinite(e.t)) ||
-      !Array.isArray(t.warnings) || t.warnings.some((w) => typeof w !== 'string') ||
+      !Array.isArray(t.warnings) ||
       !Number.isFinite(t.durationS) || t.durationS < 0 || !Array.isArray(t.samples) ||
       t.samples.length === 0 || t.samples.some((sample, index) => !sample ||
         !['t', 'x', 'y', 'heading', 'vx', 'vy', 'omega'].every((key) => Number.isFinite(sample[key as keyof typeof sample])) ||
         (index > 0 && sample.t < t.samples[index - 1]!.t));
   })) throw new Error('invalid team route options');
-  // Route-option trajectories ride through the same timing-state vocabulary
-  // check as top-level robots (their trajectory objects are stored whole).
+  // Route-option trajectories ride through the same timing-state and warning
+  // hygiene checks as top-level robots.
   return value.map((option) => ({
     ...option,
-    trajectory: { ...option.trajectory, timingSource: readTimingSource(option.trajectory.timingSource) },
+    trajectory: readStoredTrajectory(option.trajectory),
   }));
 }
 
