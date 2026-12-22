@@ -7,11 +7,11 @@
  * 5× finer than the 103 fork's 0.1 s (study §6.2).
  *
  * Timing tolerance (red book §6.5-①, landed 2026-10-04): with toleranceS >
- * 0 each robot's start may slip ±toleranceS seconds on the real field, so
- * the scan repeats per pair at relative start shifts {-2δ, -δ, 0, +δ, +2δ}
- * (both robots slipping ±δ → worst relative shift ±2δ). Intervals found
- * only at non-zero shift are tagged 'tolerance' — the paper plan looked
- * safe, the field may not be.
+ * 0 each robot's start may slip ±toleranceS seconds on the real field. Relative
+ * shifts use a fixed 0.01 s lattice inside ±2δ, and global times use a fixed
+ * lattice anchored at the earlier nominal start. Neither lattice moves with δ,
+ * so widening the window nests every previous sampled witness. Intervals found
+ * only at non-zero shift are tagged 'tolerance'.
  */
 
 import type { Pose2d } from '../types';
@@ -55,9 +55,13 @@ export interface DetectOptions {
   toleranceS?: number;
 }
 
-/** Relative start shifts scanned for a ±δ per-robot window (worst case ±2δ). */
+const OFFSET_STEP_S = 0.01;
+const GRID_EPSILON = 1e-9;
+
+/** Fixed, nested relative-start grid for a ±δ per-robot window. */
 function toleranceOffsets(delta: number): number[] {
-  return [-2 * delta, -delta, 0, delta, 2 * delta];
+  const count = Math.floor(2 * delta / OFFSET_STEP_S + GRID_EPSILON);
+  return Array.from({ length: 2 * count + 1 }, (_, i) => (i - count) * OFFSET_STEP_S);
 }
 
 interface RawInterval {
@@ -71,21 +75,42 @@ interface RawInterval {
   nominal: boolean;
 }
 
+function preferClosest(candidate: RawInterval, current: RawInterval, canonicalDirection: number): boolean {
+  if (candidate.nominal !== current.nominal) return candidate.nominal;
+  if (candidate.minCenterDistanceM !== current.minCenterDistanceM) {
+    return candidate.minCenterDistanceM < current.minCenterDistanceM;
+  }
+  if (candidate.closestT !== current.closestT) return candidate.closestT < current.closestT;
+  return candidate.offsetS * canonicalDirection < current.offsetS * canonicalDirection;
+}
+
 function scanPair(
   a: SessionTrajectory,
   b: SessionTrajectory,
   step: number,
   offset: number,
+  origin: number,
   from: number,
   to: number,
 ): RawInterval[] {
   const results: RawInterval[] = [];
   let open: RawInterval | undefined;
-  for (let t = from; t <= to + 1e-9; t += step) {
+  const firstIndex = Math.ceil((from - origin) / step - GRID_EPSILON);
+  const lastIndex = Math.floor((to - origin) / step + GRID_EPSILON);
+  const centerLimit =
+    Math.hypot(a.trajectory.geometry.offsetX, a.trajectory.geometry.offsetY) +
+    Math.hypot(a.trajectory.geometry.lengthM, a.trajectory.geometry.widthM) / 2 +
+    Math.hypot(b.trajectory.geometry.offsetX, b.trajectory.geometry.offsetY) +
+    Math.hypot(b.trajectory.geometry.lengthM, b.trajectory.geometry.widthM) / 2;
+  const centerLimitSq = centerLimit * centerLimit;
+  for (let index = firstIndex; index <= lastIndex; index++) {
+    const t = origin + index * step;
     const pa = samplePoseAt(a, t);
     // offset > 0 = b starts later: its local clock trails by offset.
     const pb = samplePoseAt(b, t - offset);
-    const hit = obbOverlap(
+    const dx = pa.x - pb.x;
+    const dy = pa.y - pb.y;
+    const hit = dx * dx + dy * dy <= centerLimitSq && obbOverlap(
       poseToObb(pa, a.trajectory.geometry),
       poseToObb(pb, b.trajectory.geometry),
     );
@@ -120,42 +145,55 @@ function scanPair(
   return results;
 }
 
+/**
+ * @throws RangeError when stepS is not positive and finite, or toleranceS is
+ * negative or non-finite.
+ */
 export function detectCollisions(
   robots: readonly SessionTrajectory[],
   opts: DetectOptions = {},
 ): CollisionInterval[] {
   const step = opts.stepS ?? 0.02;
   const delta = opts.toleranceS ?? 0;
+  if (!Number.isFinite(step) || step <= 0) {
+    throw new RangeError('stepS must be a positive finite number');
+  }
+  if (!Number.isFinite(delta) || delta < 0) {
+    throw new RangeError('toleranceS must be a non-negative finite number');
+  }
   const results: CollisionInterval[] = [];
 
   for (let i = 0; i < robots.length; i++) {
     for (let j = i + 1; j < robots.length; j++) {
       const a = robots[i] as SessionTrajectory;
       const b = robots[j] as SessionTrajectory;
-      const from = Math.min(activeStartT(a), activeStartT(b)) - (delta > 0 ? 2 * delta : 0);
+      const origin = Math.min(activeStartT(a), activeStartT(b));
+      const from = origin - (delta > 0 ? 2 * delta : 0);
       const to = Math.max(activeEndT(a), activeEndT(b)) + (delta > 0 ? 2 * delta : 0);
       const offsets = delta > 0 ? toleranceOffsets(delta) : [0];
 
       const raw: RawInterval[] = [];
-      for (const offset of offsets) raw.push(...scanPair(a, b, step, offset, from, to));
+      for (const offset of offsets) raw.push(...scanPair(a, b, step, offset, origin, from, to));
       if (raw.length === 0) continue;
 
-      // Merge windows that touch across shifts; a merged interval is
-      // 'planned' when the nominal shift contributed, and reports the
-      // closest approach found at any shift (worst case over the window).
+      // Merge windows that touch across shifts. A planned interval jumps to
+      // its closest nominal witness; a tolerance-only interval uses its closest
+      // non-zero witness. Stable-id tie-breaking is deterministic when the
+      // caller swaps robot order (offsetS reverses with b vs a).
       raw.sort((x, y) => x.startT - y.startT);
+      const canonicalDirection = a.trajectory.id <= b.trajectory.id ? 1 : -1;
       let cur: RawInterval | undefined;
       for (const interval of raw) {
         if (cur && interval.startT <= cur.endT + 1.5 * step) {
           cur.endT = Math.max(cur.endT, interval.endT);
-          cur.nominal = cur.nominal || interval.nominal;
-          if (interval.minCenterDistanceM < cur.minCenterDistanceM) {
+          if (preferClosest(interval, cur, canonicalDirection)) {
             cur.minCenterDistanceM = interval.minCenterDistanceM;
             cur.closestT = interval.closestT;
             cur.closestA = interval.closestA;
             cur.closestB = interval.closestB;
             cur.offsetS = interval.offsetS;
           }
+          cur.nominal = cur.nominal || interval.nominal;
         } else {
           if (cur) results.push(toCollision(cur, delta, a, b));
           cur = { ...interval };
