@@ -41,9 +41,9 @@
  * is a separate human-reviewed step. This generator has NOT run winget validate
  * on real Windows; review and run `winget validate` on Windows before submitting.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const PACKAGE_IDENTIFIER = 'LYT259.PathBlender';
 export const PUBLISHER = 'LYT259';
@@ -245,6 +245,14 @@ export function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const isCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+if (isCliEntry) {
   process.exitCode = main();
 }

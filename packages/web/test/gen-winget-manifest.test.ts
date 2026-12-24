@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -294,8 +294,8 @@ function tempDir(): string {
   return dir;
 }
 
-function runCli(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
-  return spawnSync('node', [SCRIPT, ...args], {
+function runCli(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; scriptPath?: string } = {}) {
+  return spawnSync('node', [opts.scriptPath ?? SCRIPT, ...args], {
     encoding: 'utf8',
     cwd: opts.cwd ?? tempDir(),
     env: { ...process.env, GITHUB_ENV: '', ...opts.env },
@@ -525,6 +525,72 @@ describe('winget manifest generator — strict input rejection with zero writes'
     expect(r.status).not.toBe(0);
     expect(readFileSync(fileTarget, 'utf8')).toBe('do not overwrite');
     expect(r.stderr).not.toContain(base);
+  });
+});
+
+describe('winget manifest generator — symlink CLI entry (#442)', () => {
+  function symlinkedScript(kind: 'dir' | 'script'): { base: string; scriptPath: string; linkEntryName: string } {
+    const base = tempDir();
+    if (kind === 'dir') {
+      const linkDirName = 'scripts-link';
+      const linkDir = join(base, linkDirName);
+      symlinkSync(join(ROOT, 'scripts'), linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      return { base, scriptPath: join(linkDir, 'gen-winget-manifest.mjs'), linkEntryName: linkDirName };
+    }
+    const linkFileName = 'gen-winget-link.mjs';
+    const linkScript = join(base, linkFileName);
+    symlinkSync(SCRIPT, linkScript, 'file');
+    return { base, scriptPath: linkScript, linkEntryName: linkFileName };
+  }
+
+  it.each(['dir', 'script'] as const)(
+    'runs main via %s symlink with valid args and --out-dir, writing three valid YAML manifests',
+    (kind) => {
+      const { base, scriptPath } = symlinkedScript(kind);
+      expect(scriptPath).not.toBe(realpathSync(scriptPath));
+      const outDir = join(base, 'out');
+      const r = runCli(['0.1.10-beta.27', SHA_MIXED, '--out-dir', outDir], { cwd: base, scriptPath });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe('');
+      expect(r.stdout).toContain('已生成 winget 三文件清单');
+      for (const name of ALL_NAMES) expect(r.stdout).toContain(name);
+
+      expect(readdirSync(outDir).sort()).toEqual([...ALL_NAMES].sort());
+      const raw = readGenerated(outDir);
+      const docs: Record<string, YamlMap> = {
+        [VERSION_NAME]: parseYaml(raw[VERSION_NAME]!),
+        [LOCALE_NAME]: parseYaml(raw[LOCALE_NAME]!),
+        [INSTALLER_NAME]: parseYaml(raw[INSTALLER_NAME]!),
+      };
+      assertOfficialSchemaContract(docs, '0.1.10-beta.27', SHA_UPPER, 'user');
+    },
+  );
+
+  it.each(['dir', 'script'] as const)(
+    'rejects invalid args via %s symlink with non-zero exit and stderr error instead of silent exit 0',
+    (kind) => {
+      const { base, scriptPath, linkEntryName } = symlinkedScript(kind);
+      expect(scriptPath).not.toBe(realpathSync(scriptPath));
+      const r = runCli(['--totally-invalid-args'], { cwd: base, scriptPath });
+      expect(r.status).not.toBe(0);
+      expect(r.status).not.toBeNull();
+      expect(r.stderr).not.toBe('');
+      expect(r.stderr).toContain('错误');
+      expect(r.stderr).toContain('usage');
+      expect(r.stdout).toBe('');
+      expect(readdirSync(base)).toEqual([linkEntryName]);
+    },
+  );
+
+  it('imports via a symlinked module URL without running main() or touching process.exitCode', async () => {
+    const { scriptPath } = symlinkedScript('script');
+    expect(scriptPath).not.toBe(realpathSync(scriptPath));
+    const beforeExitCode = process.exitCode;
+    const mod = await import(pathToFileURL(scriptPath).href) as {
+      buildWingManifests: (input: { version: string; sha256: string; scope: string }) => Record<string, string>;
+    };
+    expect(typeof mod.buildWingManifests).toBe('function');
+    expect(process.exitCode).toBe(beforeExitCode);
   });
 });
 
