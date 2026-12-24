@@ -548,7 +548,8 @@ export function extractWpilogTrajectory(
   // Window + rebase to the interval clock.
   const windowed = rawPoses
     .filter((pose) => pose.timestampUs >= startUs && pose.timestampUs <= endUs)
-    .map((pose) => ({ ...pose, tS: (pose.timestampUs - startUs) / 1e6 }));
+    .map((pose) => ({ ...pose, tS: (pose.timestampUs - startUs) / 1e6 }))
+    .sort((a, b) => a.tS - b.tS);
   if (windowed.length === 0) {
     throw new ParseError(
       'invalid-wpilog',
