@@ -1,0 +1,49 @@
+name: Feature request
+description: Suggest a feature or workflow improvement for alliance coordination / 功能建议与流程改进
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Suggest a concrete feature or workflow improvement. For early ideas and open questions, start in [Discussions](https://github.com/LYT259/PathBlender/discussions). 初步想法或开放讨论可先走 Discussions。
+
+        **Scope / 产品边界**: PathBlender compares imported plans locally to check overlaps — it does not edit your Choreo or PathPlanner project files or run robot code. PathBlender 在本地对照已导入的路线方案做干涉检查，不修改源工具工程文件、不运行机器人代码。
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Alliance coordination scenario / 联盟协调场景
+      description: >-
+        In which FRC alliance coordination situation do you need this? E.g. picking complementary autos with two partners before a match,
+        checking USB-exchanged routes between matches, or verifying start delays on an offline laptop.
+        在哪次 FRC 联盟协调场景下需要它？例如：赛前与两队伙伴挑互补自动、场次间用 U 盘交换路线后复查、离线电脑核对起步延迟。
+    validations:
+      required: true
+
+  - type: textarea
+    id: current-problem
+    attributes:
+      label: Current blocker / 现状卡点
+      description: What is hard, slow, or impossible today? What workaround do you use now? 目前哪里卡住、耗时或做不到？现在用什么替代办法绕过去？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Expected approach / 预期做法
+      description: >-
+        What should PathBlender do instead? Concrete steps or an "input → result" example are easiest to evaluate.
+        希望 PathBlender 怎么做？给出具体操作步骤或「输入 → 预期结果」的例子最便于评估。
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Extra context / 补充说明（选填）
+      description: >-
+        Optional: links, mockups, or public format samples. Do not attach private team path files or personal info you do not want public.
+        可选：参考链接、示意图或公开格式样例；请勿附队伍私有路径文件或不愿公开的个人隐私信息。
