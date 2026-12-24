@@ -9,8 +9,6 @@
  *   固定 0.01 s 偏移格 × origin 锚定时间格对照模型，以及细步长连续物理见证核对。
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   BOUNDS_TOLERANCE_M,
@@ -555,7 +553,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 /* ------------------------------------------------------------------ */
-/* 测试过程中实测的离散误差指标（确定性几何/计数数据，收尾写入私有附件） */
+/* 测试过程中实测的离散误差指标（仅 PATHBLENDER_ORACLE_REPORT=1 时输出 JSON 到 stdout，默认零落盘） */
 /* ------------------------------------------------------------------ */
 
 const measured: Record<string, unknown> = {};
@@ -567,10 +565,10 @@ const counters = {
 };
 
 afterAll(() => {
-  const dir = resolve(__dirname, '../../../engineering-log/attachments/p1-collision-oracle');
-  mkdirSync(dir, { recursive: true });
-  measured['coverageCounters'] = counters;
-  writeFileSync(resolve(dir, 'oracle-measurements.json'), `${JSON.stringify(measured, null, 2)}\n`, 'utf-8');
+  if (process.env.PATHBLENDER_ORACLE_REPORT === '1') {
+    measured['coverageCounters'] = counters;
+    console.log(JSON.stringify(measured, null, 2));
+  }
 });
 
 /* ------------------------------------------------------------------ */
