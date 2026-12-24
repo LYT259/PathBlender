@@ -26,8 +26,9 @@
  * Exits non-zero on any failed check.
  */
 import { chromium } from 'playwright-core';
-import { readFileSync, readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 const BASE = process.env.VIEWER_BASE ?? 'http://localhost:4179/';
 const SAMPLES = resolve(process.cwd(), 'samples');
@@ -59,6 +60,13 @@ const check = (name, ok, detail = '') => {
 const browser = await chromium
   .launch(process.env.VIEWER_CHROME === '0' ? {} : { channel: 'chrome' })
   .catch(() => chromium.launch());
+
+// A probe throwing (e.g. a timeout above) never reaches browser.close() at the
+// bottom — close it here so a failed run never leaves headless Chrome behind.
+process.on('uncaughtException', (err) => {
+  console.error(err);
+  browser.close().finally(() => process.exit(1));
+});
 
 /** @param {{ locale?: string }} options */
 async function openApp(options = {}) {
@@ -125,6 +133,11 @@ async function openApp(options = {}) {
   const rowsBeforeFolder = await page.locator('.robot-library-row').count();
   await page.locator('.import-folder-action').click();
   await page.locator('input[webkitdirectory]').setInputFiles(`${SAMPLES}/ghostauto`);
+  // Since PR #418 (red book #14) folder imports commit only after the per-team
+  // alliance dialog is confirmed — without this click the batch stays queued.
+  const allianceDialog = page.locator('.team-alliance-dialog');
+  await allianceDialog.waitFor({ state: 'visible', timeout: 10000 });
+  await allianceDialog.getByRole('button', { name: 'Import', exact: true }).click();
   await page.waitForFunction(
     (n) => document.querySelectorAll('.robot-library-row').length === n + 1,
     rowsBeforeFolder,
@@ -148,14 +161,65 @@ async function openApp(options = {}) {
   await page.locator('.menu-bar .menu-top').first().click();
   const itemLabels = (await page.locator('.menu-panel .menu-item-label').allTextContents()).map((s) => s.trim());
   check('File menu opens', itemLabels.length > 0, `${fileItems?.trim()}: ${itemLabels.join(' / ')}`);
-  check('File menu keeps both imports and clear',
+  check('File menu keeps both imports, open session and clear',
     itemLabels.some((l) => /import files/i.test(l))
     && itemLabels.some((l) => /import folder/i.test(l))
+    && itemLabels.some((l) => /open saved session/i.test(l))
     && itemLabels.some((l) => /clear session/i.test(l)));
-  check('File menu drops save / exports / open session',
-    !itemLabels.some((l) => /save session|export|open saved session/i.test(l)),
+  check('File menu drops BLE share / save / exports',
+    !itemLabels.some((l) => /share nearby|bluetooth|save session|export/i.test(l)),
     itemLabels.join(' / '));
-  await page.keyboard.press('Escape');
+
+  // #440: File ▸ Open saved session is read-only and must match the welcome
+  // entry. Click the real menu item, prove it opens the session file chooser,
+  // hand it a real .pb session, and verify the session lands on the field
+  // without writing or downloading anything.
+  const sessionDir = mkdtempSync(join(tmpdir(), 'pb-viewer-open-session-'));
+  try {
+    const sessionPath = join(sessionDir, 'viewer-menu-session.pb');
+    writeFileSync(sessionPath, JSON.stringify({
+      app: 'pathblender',
+      version: 1,
+      fieldId: 'rebuilt-2026',
+      robots: [{
+        name: 'MenuSessionRoute',
+        teamNumber: '4242',
+        teamName: '',
+        source: 'pathplanner-path',
+        alliance: 'blue',
+        startDelayS: 0,
+        color: '#C5A16A',
+        visible: true,
+        geometry: { lengthM: 0.9, widthM: 0.9, offsetX: 0, offsetY: 0 },
+        geometrySource: 'file',
+        moduleLocations: [],
+        events: [],
+        samples: [
+          { t: 0, x: 1, y: 1, heading: 0, vx: 0, vy: 0, omega: 0 },
+          { t: 2, x: 3, y: 1, heading: 0, vx: 0, vy: 0, omega: 0 },
+        ],
+      }],
+    }));
+    let downloadedName = null;
+    const onDownload = (d) => { downloadedName = d.suggestedFilename(); };
+    page.on('download', onDownload);
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 10000 }),
+      page.locator('.menu-panel').getByRole('menuitem', { name: 'Open saved session', exact: true }).click(),
+    ]);
+    await chooser.setFiles(sessionPath);
+    await page.locator('.robot-name', { hasText: '4242' }).first().waitFor({ timeout: 15000 });
+    check('File ▸ Open saved session opens the session picker and restores a .pb session',
+      await page.locator('.robot-name', { hasText: '4242' }).count() === 1
+      && await page.locator('.welcome-open-session').count() === 0
+      && !chooser.isMultiple());
+    await page.waitForTimeout(500);
+    check('opening a session from the File menu downloads nothing',
+      downloadedName === null, downloadedName ?? 'no download');
+    page.off('download', onDownload);
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
 
   const github = page.locator('.toolbar-github');
   check('GitHub link points where source says it should',

@@ -64,4 +64,58 @@ describe('viewer build session gate', () => {
     expect(document.querySelector('.import-folder-action')).not.toBeNull();
     expect(document.querySelector('input[webkitdirectory]')).not.toBeNull();
   });
+
+  it('offers File ▸ Open saved session on the website build and loads a .pb without opening write doors (#440)', async () => {
+    mode.viewerOnly = true;
+    render(<App />);
+
+    fireEvent.click(screen.getByText('File', { selector: '.menu-top' }));
+    expect(screen.getByText('Open saved session', { selector: '.menu-item-label' })).toBeInTheDocument();
+    for (const label of ['Save session', 'Export Solution Package…', 'Export GIF…', 'Share nearby (Bluetooth)']) {
+      expect(screen.queryByText(label, { selector: '.menu-item-label' })).toBeNull();
+    }
+
+    const sessionInput = document.querySelector<HTMLInputElement>('input[accept=".pb,.ghpb.json"]');
+    expect(sessionInput).not.toBeNull();
+    const clickSpy = vi.spyOn(sessionInput!, 'click').mockImplementation(() => {});
+
+    fireEvent.click(screen.getByText('Open saved session', { selector: '.menu-item-label' }));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    clickSpy.mockRestore();
+
+    const sessionText = JSON.stringify({
+      app: 'pathblender',
+      version: 1,
+      fieldId: 'rebuilt-2026',
+      robots: [
+        {
+          name: 'MenuSessionRoute',
+          teamNumber: '4242',
+          teamName: '',
+          source: 'pathplanner-path',
+          alliance: 'blue',
+          startDelayS: 0,
+          color: '#C5A16A',
+          visible: true,
+          geometry: { lengthM: 0.9, widthM: 0.9, offsetX: 0, offsetY: 0 },
+          geometrySource: 'file',
+          moduleLocations: [],
+          events: [],
+          samples: [
+            { t: 0, x: 1, y: 1, heading: 0, vx: 0, vy: 0, omega: 0 },
+            { t: 2, x: 3, y: 1, heading: 0, vx: 0, vy: 0, omega: 0 },
+          ],
+        },
+      ],
+    });
+    fireEvent.change(sessionInput!, {
+      target: { files: [new File([sessionText], 'viewer-menu-session.pb', { type: 'application/json' })] },
+    });
+
+    await screen.findByText('4242', { selector: '.robot-name' });
+    expect(document.querySelector('.welcome-open-session')).toBeNull();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    expect(saveText).not.toHaveBeenCalled();
+  });
 });
