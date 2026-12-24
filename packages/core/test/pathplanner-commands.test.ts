@@ -8,18 +8,28 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   applyProfileToTrajectory,
+  deserializeSession,
   generateAutoTrajectory,
   generateTrajectory,
   makeRobotConfig,
+  makeSession,
   parseAutoStructure,
   parsePathJson,
   parsePathPlannerAuto,
   parseRobotProfile,
   resolveRobotConfig,
   sampleTrajectory,
+  serializeSession,
   trajectoryDuration,
+  ParseError,
 } from '../src';
-import type { ParsedAuto, Trajectory } from '../src';
+import type {
+  AutoCommandGroupFinding,
+  AutoCommandGroupType,
+  AutoTiming,
+  ParsedAuto,
+  Trajectory,
+} from '../src';
 
 const REFERENCE = resolve(__dirname, '../../../samples/pathplanner/reference');
 const read = (name: string) => readFileSync(resolve(REFERENCE, name), 'utf-8');
@@ -160,7 +170,12 @@ describe('synthetic unknown commands and concurrent groups', () => {
 
     expect(generated.timing.unknownNamedCommands).toEqual(['shoot']);
     expect(generated.timing.isFullyResolved).toBe(false);
-    expect(generated.warnings.join('\n')).toContain('not a known zero-second duration');
+    expect(generated.warnings.filter((warning) => warning.startsWith('named commands'))).toEqual([
+      'named commands run in unknown time — not counted in the timeline',
+    ]);
+    expect(traj.warnings).toContain(
+      'named commands run in unknown time — not counted in the timeline',
+    );
     expect(attachedTiming(traj)).toEqual(generated.timing);
   });
 
@@ -350,5 +365,251 @@ describe('synthetic profile regeneration and warning lifecycle', () => {
         warning === 'path has unlimited global constraints; results may be unrealistic',
       )).toHaveLength(1);
     }
+  });
+});
+
+function expectCleanTimeline(samples: Trajectory['samples'], durationS: number) {
+  expect(samples.length).toBeGreaterThan(0);
+  expect(Number.isFinite(durationS)).toBe(true);
+  expect(durationS).toBeGreaterThanOrEqual(0);
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!;
+    expect(Number.isFinite(s.t)).toBe(true);
+    expect(s.t).toBeGreaterThanOrEqual(0);
+    if (i > 0) expect(s.t).toBeGreaterThanOrEqual(samples[i - 1]!.t);
+  }
+}
+
+describe('untrusted waitTime values (#439)', () => {
+  const rawWaitAutoText = (waitJson: string) =>
+    autoText(group('sequential', path('Pickup'), command('wait', { waitTime: '__RAW_WAIT__' })))
+      .replace('"__RAW_WAIT__"', waitJson);
+
+  it('rejects negative numeric and {exp, val} waitTime with ParseError at import', () => {
+    const roots = [
+      group('sequential', path('Pickup'), wait(-3)),
+      group('sequential', path('Pickup'), wait({ exp: '-4 s', val: -4 })),
+      group('sequential', path('Pickup'), wait({ val: -0.25 })),
+      group('sequential', wait(-3), path('Pickup')),
+      group('sequential', path('Pickup'), group('parallel', wait(-1.5), path('Score'))),
+    ];
+    for (const root of roots) {
+      let caught: unknown;
+      try {
+        parsePathPlannerAuto(autoText(root), 'NegWait.auto', resolveReferencePaths);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(ParseError);
+      expect((caught as Error).message).toContain('waitTime');
+      expect(() => parseSynthetic(root)).toThrow(ParseError);
+    }
+  });
+
+  it('rejects raw NaN/Infinity waitTime text and keeps hand-built non-finite seconds safe', () => {
+    for (const literal of ['NaN', 'Infinity', '-Infinity']) {
+      expect(() => parsePathPlannerAuto(
+        rawWaitAutoText(literal),
+        'NonFinite.auto',
+        resolveReferencePaths,
+      )).toThrow(ParseError);
+    }
+
+    const base = parseSynthetic(group('sequential', path('Pickup')));
+    for (const badSeconds of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -4]) {
+      const handBuilt: ParsedAuto = {
+        ...base,
+        segments: [{ kind: 'wait', seconds: badSeconds }, ...base.segments],
+      };
+      const generated = generateAutoTrajectory(handBuilt, makeRobotConfig());
+
+      expectCleanTimeline(generated.samples, generated.timing.previewDurationS);
+      expect(Number.isFinite(generated.timing.declaredWaitS)).toBe(true);
+      expect(generated.timing.declaredWaitS).toBeGreaterThanOrEqual(0);
+      expect(generated.timing.isFullyResolved).toBe(false);
+      expect(generated.warnings.some((warning) => warning.includes('wait'))).toBe(true);
+    }
+  });
+
+  it('clamps negative seconds in hand-built structures between paths without negative durations', () => {
+    const base = parseSynthetic(group('sequential', path('Pickup'), path('Score')));
+    const handBuilt: ParsedAuto = {
+      ...base,
+      segments: [
+        base.segments[0]!,
+        { kind: 'wait', seconds: -4 },
+        base.segments[1]!,
+      ],
+    };
+    const generated = generateAutoTrajectory(handBuilt, makeRobotConfig());
+
+    expectCleanTimeline(generated.samples, generated.timing.previewDurationS);
+    expect(generated.timing.declaredWaitS).toBe(0);
+    expect(generated.timing.isFullyResolved).toBe(false);
+    expect(generated.warnings.some((warning) => warning.includes('wait'))).toBe(true);
+  });
+
+  it('previews non-numeric or unevaluatable waitTime at 0 s with warning and isFullyResolved=false', () => {
+    const invalidWaits = [
+      wait('abc'),
+      wait({}),
+      wait({ exp: '2 s' }),
+      wait({ exp: 'abc', val: 'abc' }),
+      wait(null),
+      command('wait', {}),
+    ];
+    for (const invalid of invalidWaits) {
+      const root = group('sequential', path('Pickup'), invalid, wait(0.5));
+      const traj = parsePathPlannerAuto(autoText(root), 'BadExpr.auto', resolveReferencePaths);
+      const timing = attachedTiming(traj);
+
+      expectCleanTimeline(traj.samples, traj.durationS);
+      expect(timing.declaredWaitS).toBeCloseTo(0.5, 9);
+      expect(timing.isFullyResolved).toBe(false);
+      expect(traj.warnings.some((warning) =>
+        warning.includes('waitTime') && warning.includes('0 s'),
+      )).toBe(true);
+
+      const regenerated = generateAutoTrajectory(
+        (traj.editable as { kind: 'pathplanner-auto'; auto: ParsedAuto }).auto,
+        makeRobotConfig(),
+      );
+      expect(regenerated.timing.isFullyResolved).toBe(false);
+    }
+  });
+
+  it('round-trips routeOptions through serializeSession and deserializeSession safely', () => {
+    const base = parsePathPlannerAuto(
+      autoText(group('sequential', path('Pickup'), wait(0.5))),
+      'Base.auto',
+      resolveReferencePaths,
+    );
+    const validOption = parsePathPlannerAuto(
+      autoText(group('sequential', path('Score'), wait({ exp: '2 s', val: 2 }), named('shoot'))),
+      'ValidOption.auto',
+      resolveReferencePaths,
+    );
+    const degradedOptions = [
+      parsePathPlannerAuto(
+        autoText(group('sequential', path('Score'), wait('abc'))),
+        'StrWait.auto',
+        resolveReferencePaths,
+      ),
+      parsePathPlannerAuto(
+        autoText(group('sequential', path('Score'), wait({}))),
+        'EmptyWait.auto',
+        resolveReferencePaths,
+      ),
+    ];
+    const handBuiltBase = parseSynthetic(group('sequential', path('Score')));
+    const handBuiltGenerated = generateAutoTrajectory(
+      {
+        ...handBuiltBase,
+        segments: [...handBuiltBase.segments, { kind: 'wait', seconds: -3 }],
+      },
+      makeRobotConfig(),
+    );
+    const handBuiltTraj: Trajectory = {
+      ...base,
+      samples: handBuiltGenerated.samples,
+      events: handBuiltGenerated.events,
+      warnings: handBuiltGenerated.warnings,
+      durationS: trajectoryDuration(handBuiltGenerated.samples),
+      editable: undefined,
+    };
+
+    const robot = {
+      ...makeSession(base),
+      routeId: 'base',
+      routeOptions: [
+        { id: 'valid', relPath: 'ValidOption.auto', trajectory: validOption },
+        ...degradedOptions.map((trajectory, index) => ({
+          id: `degraded-${index}`,
+          relPath: trajectory.name,
+          trajectory,
+        })),
+        { id: 'hand-built', relPath: 'HandBuilt.auto', trajectory: handBuiltTraj },
+      ],
+    };
+
+    const restored = deserializeSession(serializeSession([robot], 'rebuilt-2026')).robots[0]!;
+    expect(restored.routeOptions).toHaveLength(4);
+    for (const option of restored.routeOptions!) {
+      expectCleanTimeline(option.trajectory.samples, option.trajectory.durationS);
+    }
+    expect(restored.routeOptions?.[0]?.trajectory).toEqual(
+      JSON.parse(JSON.stringify(validOption)),
+    );
+    for (const option of restored.routeOptions!.slice(1, 3)) {
+      expect(option.trajectory.warnings.some((warning) => warning.includes('waitTime'))).toBe(true);
+      expect(option.trajectory.editable?.kind).toBe('pathplanner-auto');
+      if (option.trajectory.editable?.kind === 'pathplanner-auto') {
+        expect(option.trajectory.editable.auto.timing?.isFullyResolved).toBe(false);
+      }
+    }
+  });
+});
+
+describe('command nesting truncation guard', () => {
+  it('warns and marks timing unresolved when 14 nested levels are truncated', () => {
+    // Root sequential is depth 0; its direct children are depth 1. Wrapping
+    // `branch` in 14 sequential groups puts its innermost wrapper at depth 14
+    // (> 12) and the authored wait at depth 15 — both must be truncated.
+    let branch: unknown = wait(4);
+    for (let i = 0; i < 14; i++) branch = group('sequential', branch);
+    const root = group('sequential', path('Pickup'), branch);
+
+    const parsed = parseSynthetic(root);
+    const generated = generateAutoTrajectory(parsed, makeRobotConfig());
+    const traj = parsePathPlannerAuto(autoText(root), 'Deep.auto', resolveReferencePaths);
+
+    expect(generated.warnings.some((warning) => warning.includes('command nesting'))).toBe(true);
+    expect(generated.timing).toMatchObject({
+      declaredWaitS: 0,
+      unknownNamedCommands: [],
+      approximatedGroups: [],
+      unsupportedCommandTypes: [],
+      isFullyResolved: false,
+    });
+    expectCleanTimeline(generated.samples, generated.timing.previewDurationS);
+    expect(attachedTiming(traj).isFullyResolved).toBe(false);
+    expect(traj.warnings.some((warning) => warning.includes('command nesting'))).toBe(true);
+  });
+
+  it('still resolves a leaf at exactly the 12-level limit', () => {
+    let leaf: unknown = path('Pickup');
+    for (let i = 0; i < 11; i++) leaf = group('sequential', leaf);
+    // Outer wrapper is depth 0; 11 inner wrappers sit at depths 1..11; leaf at depth 12.
+    const root = group('sequential', leaf);
+    const generated = generateSynthetic(root);
+
+    expect(generated.warnings.some((warning) => warning.includes('command nesting'))).toBe(false);
+    expect(generated.timing.isFullyResolved).toBe(true);
+    expect(generated.timing.plannedPathS).toBeCloseTo(standaloneDuration('Pickup'), 9);
+  });
+});
+
+describe('core barrel auto timing types', () => {
+  it('exports AutoTiming, AutoCommandGroupFinding and AutoCommandGroupType as named types', () => {
+    const groupType: AutoCommandGroupType = 'race';
+    const finding: AutoCommandGroupFinding = {
+      type: groupType,
+      pathCount: 0,
+      hasUnknownDuration: true,
+      empty: true,
+    };
+    const timing: AutoTiming = {
+      previewDurationS: 1.5,
+      plannedPathS: 0,
+      declaredWaitS: 0,
+      unknownNamedCommands: [],
+      approximatedGroups: [finding],
+      unsupportedCommandTypes: [],
+      unlimitedPathNames: [],
+      missingPathNames: [],
+      isFullyResolved: false,
+    };
+
+    expect(timing.approximatedGroups).toEqual([finding]);
   });
 });

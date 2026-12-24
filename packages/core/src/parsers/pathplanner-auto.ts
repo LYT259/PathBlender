@@ -32,7 +32,7 @@ import type { RobotConfig } from '../pathplanner/robot-config';
 import { generateTrajectory } from '../pathplanner/generation';
 import { parsePathJson } from '../pathplanner/path-model';
 import type { ParsedPath } from '../pathplanner/path-model';
-import { asArray, asRecord, num, parseJson, str } from './json';
+import { asArray, asRecord, parseJson, str } from './json';
 import { ParseError } from './parse-error';
 
 export type AutoSegment =
@@ -68,7 +68,7 @@ export interface AutoTiming {
   unlimitedPathNames: string[];
   /** Hand-built structures only; normal import throws for these references. */
   missingPathNames: string[];
-  /** True only when the command tree is just paths, waits and sequential/no-op groups. */
+  /** True only when the command tree is valid paths, non-negative waits and sequential/no-op groups with nothing truncated or unresolved. */
   isFullyResolved: boolean;
 }
 
@@ -87,9 +87,17 @@ export interface ParsedAuto {
 }
 
 interface ParseCtx {
+  fileName: string;
   warnings: string[];
   groups: AutoCommandGroupFinding[];
   unsupportedTypes: string[];
+}
+
+const DEPTH_LIMIT_WARNING =
+  'command nesting exceeds the 12-level limit — deeper commands are omitted from the preview and their duration is not represented';
+
+function invalidWaitWarning(detail: string): string {
+  return `wait command has invalid or non-numeric waitTime (${detail}) — previewed as 0 s, not a known zero-second duration`;
 }
 
 interface CommandStats {
@@ -103,7 +111,10 @@ function flattenCommand(
   ctx: ParseCtx,
   depth = 0,
 ): CommandStats {
-  if (depth > 12) return { pathCount: 0, hasUnknownDuration: true };
+  if (depth > 12) {
+    if (!ctx.warnings.includes(DEPTH_LIMIT_WARNING)) ctx.warnings.push(DEPTH_LIMIT_WARNING);
+    return { pathCount: 0, hasUnknownDuration: true };
+  }
   const rec = asRecord(node);
   if (!rec) return { pathCount: 0, hasUnknownDuration: false };
   const type = str(rec.type, '');
@@ -127,11 +138,29 @@ function flattenCommand(
       return { pathCount: pathName ? 1 : 0, hasUnknownDuration: false };
     }
     case 'wait': {
-      const expression = asRecord(data.waitTime);
-      out.push({
-        kind: 'wait',
-        seconds: num(data.waitTime, num(expression?.val, 0)),
-      });
+      const raw = data.waitTime;
+      const expression = asRecord(raw);
+      const value = expression ? expression.val : raw;
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value) || value < 0) {
+          throw new ParseError(
+            'unrecognized-format',
+            ctx.fileName,
+            `wait command has negative or non-finite waitTime (${String(value)}) — expected a finite number >= 0`,
+          );
+        }
+        out.push({ kind: 'wait', seconds: value === 0 ? 0 : value });
+        return { pathCount: 0, hasUnknownDuration: false };
+      }
+      const detail =
+        raw === undefined ? 'missing'
+          : raw === null ? 'null'
+          : Array.isArray(raw) ? 'array'
+          : expression ? 'object without numeric val'
+          : typeof raw;
+      const warning = invalidWaitWarning(detail);
+      if (!ctx.warnings.includes(warning)) ctx.warnings.push(warning);
+      out.push({ kind: 'wait', seconds: 0 });
       return { pathCount: 0, hasUnknownDuration: false };
     }
     case 'named': {
@@ -204,10 +233,10 @@ function flattenCommand(
  * Parse an .auto file into its routine structure, resolving every referenced
  * path through resolvePath (must return the raw .path JSON text for a path
  * name, or undefined when unknown; same import batch or previously imported
- * paths). Throws the same ParseErrors as the historical one-call import:
- * missing command tree, no path/wait segments, unresolved path,
- * referenced-path parse failure, and no motion (pathless routines cannot
- * produce samples under any config).
+ * paths). Throws ParseErrors for missing command tree, no path/wait segments,
+ * unresolved path, referenced-path parse failure, negative/non-finite
+ * waitTime, and no motion (pathless routines cannot produce samples under
+ * any config). Non-numeric waitTime previews as 0 s with a warning.
  */
 export function parseAutoStructure(
   text: string,
@@ -219,7 +248,7 @@ export function parseAutoStructure(
     throw new ParseError('unrecognized-format', fileName, 'missing command tree');
   }
 
-  const ctx: ParseCtx = { warnings: [], groups: [], unsupportedTypes: [] };
+  const ctx: ParseCtx = { fileName, warnings: [], groups: [], unsupportedTypes: [] };
   const segments: AutoSegment[] = [];
   flattenCommand(root.command, segments, ctx);
   if (segments.length === 0) {
@@ -288,6 +317,7 @@ export function generateAutoTrajectory(
   const missingPathNames: string[] = [];
   let plannedPathS = 0;
   let declaredWaitS = 0;
+  let invalidWaitSegment = false;
 
   let clock = 0;
   let lastPose: { x: number; y: number; heading: number } | undefined;
@@ -295,24 +325,28 @@ export function generateAutoTrajectory(
 
   for (const seg of auto.segments) {
     if (seg.kind === 'wait') {
-      declaredWaitS += seg.seconds;
+      const valid = Number.isFinite(seg.seconds) && seg.seconds >= 0;
+      const seconds = valid ? (seg.seconds === 0 ? 0 : seg.seconds) : 0;
+      if (!valid) {
+        invalidWaitSegment = true;
+        warnings.push(invalidWaitWarning(String(seg.seconds)));
+      }
+      declaredWaitS += seconds;
       // Hold the previous pose for the wait duration (sampled at 10 Hz).
       if (lastPose) {
-        const steps = Math.max(1, Math.round(seg.seconds * 10));
+        const steps = Math.max(1, Math.round(seconds * 10));
         for (let i = 0; i < steps; i++) {
-          const t = clock + (seg.seconds * (i + 1)) / steps;
+          const t = clock + (seconds * (i + 1)) / steps;
           samples.push({ t, x: lastPose.x, y: lastPose.y, heading: lastPose.heading, vx: 0, vy: 0, omega: 0 });
         }
       }
-      clock += seg.seconds;
+      clock += seconds;
     } else if (seg.kind === 'named') {
       unknownNamedCommands.push(seg.name);
       if (seg.name) events.push({ name: seg.name, t: clock });
       // The marker stays at the earliest planned time; its duration is unknown.
       if (!warnings.some((w) => w.includes('named commands'))) {
-        warnings.push(
-          'named commands run in unknown time — not counted in the timeline; this is not a known zero-second duration',
-        );
+        warnings.push('named commands run in unknown time — not counted in the timeline');
       }
     } else {
       // Hand-built or corrupted structures may reference paths with no
@@ -384,7 +418,9 @@ export function generateAutoTrajectory(
   const legacyUnresolvedWarning = auto.commandWarnings.some((warning) =>
     warning.includes('command group approximated') ||
     warning.includes('unsupported command type') ||
-    warning.includes('never finishes'),
+    warning.includes('never finishes') ||
+    warning.includes('invalid or non-numeric waitTime') ||
+    warning.includes('command nesting exceeds'),
   );
   const timing: AutoTiming = {
     previewDurationS: trajectoryDuration(samples),
@@ -402,6 +438,7 @@ export function generateAutoTrajectory(
       approximatedGroups.length === 0 &&
       unsupportedCommandTypes.length === 0 &&
       missingPathNames.length === 0 &&
+      !invalidWaitSegment &&
       !legacyUnresolvedWarning,
   };
   return { samples, events, warnings: [...new Set(warnings)], timing };

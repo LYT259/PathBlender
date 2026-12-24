@@ -73,14 +73,14 @@ PATHBLENDER_REFERENCE_REPORT=1 npm test -w @pathblender/core -- pathplanner-refe
 |---|---|---|---|
 | `sequential` | 深度优先依次执行 | 逐段生成并平移，子项统计向上传播 | 后代均 resolved 时为规划序列；named/未知项会使其不完整 |
 | `path` | `FollowPathCommand` 初始化时可按实时速度/朝向重生成 | 用 ideal 起始状态生成；位姿跳变沿用既有警告 | 可核算规划值，不是实际运行时长 |
-| `wait` | 数字或 Choreo `{ "val": number }` | 两者均支持；10 Hz 保持前一位姿，零速度；首段等待显式生成首路径起点的静止占位，即使 ideal 起速非零 | 声明秒数可核算；调度器和真车误差未测 |
-| `named` | 已注册命令由队伍代码决定；未注册时上游给空命令并报警 | 保留最早计划时刻的事件，预览不推进时钟 | `unknownNamedCommands` 非空且 `isFullyResolved=false`；不是已知零秒 |
+| `wait` | 数字或 Choreo `{ "val": number }` | 有限且非负的数字或 `{ "val": number }` 按声明秒数支持：10 Hz 保持前一位姿，零速度；首段等待显式生成首路径起点的静止占位，即使 ideal 起速非零。负值/非有限值在导入时抛 `ParseError`；非数值/无法求值（如 `"abc"`、`{}`、缺数字 `val`）按 0 秒预览并发出明确警告；手工/损坏结构的负或非有限 `seconds` 在 `generateAutoTrajectory` 中钳为 0 秒并警告 | 合法声明秒数可核算；非数值或钳制等待不视为已知零秒，`isFullyResolved=false`；不产生负 `t`、负 `durationS` 或负 `declaredWaitS`（#439） |
+| `named` | 已注册命令由队伍代码决定；未注册时上游给空命令并报警 | 保留最早计划时刻的事件，预览不推进时钟；警告固定为原串 `named commands run in unknown time — not counted in the timeline`（与 02 精确断言逐字一致，不追加子句） | `unknownNamedCommands` 列出名称且 `isFullyResolved=false`；未知耗时语义由结构化字段承载，不丢语义 |
 | `parallel` | 所有子命令结束才结束；共享驱动子系统的多路径组合不能直接成立 | 仍按 ADR 串行预览，记录组类型、路径数和未知传播 | 近似；多路径另发警告 |
 | `race` | 任一子命令结束即中断其余 | 仍按串行预览 | 近似；未知子项向上传播 |
 | 空 `race` | 初始化后没有子命令可置完成标志 | 不虚构零秒，发出 `never finishes` 警告 | `empty=true`、`hasUnknownDuration=true`、未 resolved |
 | `deadline` | 首命令结束即中断其余 | 仍按串行预览，保留既有 upper-bound 警告 | 近似；多路径另发警告 |
 | 空 `sequential` / `parallel` / `deadline` / 旧 `group` | 相应上游空组/空命令不增加运动 | 作为无操作处理 | 已知零贡献，不发近似的组警告 |
-| 嵌套组 | 按实际组类型组合 | 递归收集；超过既有 12 层保护上限的截断部分会使 resolved 状态保守为 false | 可测试嵌套传播；深层截断不声称还原 |
+| 嵌套组 | 按实际组类型组合 | 递归收集；超过 12 层保护上限（`depth > 12`）的节点不进入预览，写入 `command nesting exceeds the 12-level limit — …` 警告 | 截断发生时 `isFullyResolved` 保守为 `false`（即使截断分支内没有任何 named/近似组）；可测试嵌套传播，深层截断不声称还原 |
 | 未知命令类型 | 上游 `CommandUtil` 默认给空命令 | 离线查看器保守忽略并报告类型，避免把未建模副作用当成已知零秒 | `unsupportedCommandTypes` 非空且未 resolved |
 | 缺路径引用 | 无法加载对应 `.path` | 正常导入抛 `ParseError`；手工构造的结构生成时跳过该段并警告 | `missingPathNames` 保留名称且未 resolved |
 | 空自动/无运动 | 没有可跟随轨迹 | 维持 `empty-trajectory` 错误 | 不返回伪造轨迹 |
@@ -95,37 +95,42 @@ import {
   parseAutoStructure,
   parsePathPlannerAuto,
   applyProfileToTrajectory,
+  type AutoTiming,
+  type AutoCommandGroupFinding,
+  type AutoCommandGroupType,
   type ParsedAuto,
 } from '@pathblender/core';
 
-type AutoTiming = NonNullable<ParsedAuto['timing']>;
-
-const auto = parseAutoStructure(autoText, 'Example Auto.auto', resolvePath);
+const auto: ParsedAuto = parseAutoStructure(autoText, 'Example Auto.auto', resolvePath);
 const generated = generateAutoTrajectory(auto, config);
 const timing: AutoTiming = generated.timing;
+const firstGroupType: AutoCommandGroupType | undefined = timing.approximatedGroups[0]?.type;
+const firstGroup: AutoCommandGroupFinding | undefined = timing.approximatedGroups[0];
 
 const imported = parsePathPlannerAuto(autoText, 'Example Auto.auto', resolvePath);
 const recalculated = applyProfileToTrajectory(imported, profile);
 if (recalculated.editable?.kind === 'pathplanner-auto') {
   const current = recalculated.editable.auto.timing;
   if (current?.isFullyResolved === false) {
-    // 展示未知 named、近似组、未知类型或缺路径；不要把 previewDurationS 当实测总时长。
+    // 展示未知 named、近似组、未知类型、非法等待、深层截断或缺路径；不要把 previewDurationS 当实测总时长。
   }
 }
 ```
+
+`AutoTiming`、`AutoCommandGroupFinding`、`AutoCommandGroupType` 现已从 `packages/core/src/index.ts` 桶入口纯加法导出，07 及外部 `@pathblender/core` 消费者可直接 `import type`（也可沿用 `NonNullable<ParsedAuto['timing']>`）。
 
 字段语义：
 
 - `previewDurationS`：当前预览末尾，等于该 auto 的 `durationS`。
 - `plannedPathS`：所有已解析路径段生成时长的和，包括近似组内的路径；不是实测时间。
-- `declaredWaitS`：所有 authored wait 的和，包括真实 race/deadline 可能提前中断的等待，不能直接当作实际等待总量。
+- `declaredWaitS`：所有合法 authored wait 的和，包括真实 race/deadline 可能提前中断的等待，不能直接当作实际等待总量；非法等待按 0 贡献且恒为非负有限值。
 - `unknownNamedCommands`：按预览顺序列出 named 名称。
 - `approximatedGroups[]`：`type/pathCount/hasUnknownDuration/empty`；多路径和空 race 可据此单独提示。
 - `unsupportedCommandTypes`、`missingPathNames`：分别列出未建模类型和生成时缺失的引用。
 - `unlimitedPathNames`：保留 unlimited 路径名称。导入使用既有逐路径警告；profile 重算保留既有通用警告，名称由此字段承载，避免重复警告。
-- `isFullyResolved`：只表示命令树完全由已支持的路径、等待、串行/无操作组构成且无缺失；不代表真车时间已验证。
+- `isFullyResolved`：只表示命令树完全由合法路径、有限非负等待、串行/无操作组构成，且无截断、无未求值等待、无缺失；不代表真车时间已验证。
 
-正常导入的非法 JSON、缺命令树、无运动及缺引用继续抛 `ParseError`。直接生成手工结构时缺引用是非致命跳过，同时通过警告和 `missingPathNames` 报告。无 DOM、IO 或输入内容执行。
+正常导入的非法 JSON、缺命令树、无运动、缺引用及**负值/非有限 `waitTime`** 抛 `ParseError`（其中负值/非有限 `waitTime` 的 `kind` 为 `unrecognized-format`，原文 `waitTime` 写入 `ParseError.message`；含 `NaN`/`Infinity` 字面量的非法 JSON 由 `parseJson` 抛 `invalid-json`）。非数值/无法求值的 `waitTime` 按 `0` 秒预览，写入 `commandWarnings` 与轨迹 `warnings`（含 `waitTime` 与 `0 s` 说明），并在 `generateAutoTrajectory` 中置 `isFullyResolved=false`；该判定同时识别 `commandWarnings` 中的对应警告与手工结构非法 `seconds`，因此 profile 重算和会话往返后都不会退回 `true`。两层防护保证预览恒有 `t >= 0`、`durationS >= 0`、`declaredWaitS >= 0` 且样本 `t` 单调不减，不会写出触发 `invalid team route options` 的 `routeOptions`。直接生成手工结构时缺引用是非致命跳过，同时通过警告和 `missingPathNames` 报告。无 DOM、IO 或输入内容执行。
 
 ## 默认、部分、完整及替换 profile
 
@@ -143,11 +148,13 @@ if (recalculated.editable?.kind === 'pathplanner-auto') {
 |---|---|---|
 | 默认配置估算 | `.path`/`.auto` 未带 profile 导入 | 带动力学的 profile 重算后由部分/完整来源说明替换；纯几何 profile 按设计保留原时间来源 |
 | 部分配置估算 | 生成参数有默认、无效或不支持项 | 换用完整有效 profile 后替换；未知电机另有明确警告 |
-| named 未知耗时 | 命令树含 named | 应用任何 profile 都不会消失；只有换成不含 named 的输入才消失 |
+| named 未知耗时 | 命令树含 named（警告原串 `named commands run in unknown time — not counted in the timeline`） | 应用任何 profile 都不会消失；只有换成不含 named 的输入才消失；名称由 `timing.unknownNamedCommands` 承载 |
 | 并发组串行近似 | 非空 parallel/race/deadline/旧 group | 换成无近似组输入；配置重算不会消除 |
 | 多路径并发 | 组内深度优先路径引用数大于 1 | 改成至多一条运动分支；配置重算不会消除 |
 | 空 race 不终止 | race 没有子命令 | 增加子命令或改组类型；配置重算不会消除 |
 | 未知命令类型 | 遇到未支持 `type` | 新输入移除该类型；同一未知类型重复出现只警告一次 |
+| 非法/非数值 `waitTime` | `waitTime` 为 `"abc"`、`null`、`{}`、缺数字 `val` 或缺字段；或手工结构 `seconds` 为负/非有限（文件中负值/非有限 `waitTime` 在导入期已抛 `ParseError`） | 改为有限非负数字或合法 `{ val: number }` 后重新导入；配置重算不会消除既有警告与未 resolved 状态 |
+| 命令嵌套超深截断 | 命令节点 `depth > 12` 被截断（警告含 `command nesting exceeds the 12-level limit`） | 将嵌套精简到 12 层保护深度内后重新导入；配置重算不会消除 |
 | 缺路径 | 手工 `ParsedAuto` 缺引用源；正常导入则直接失败 | 补齐本队同批 `.path` 后重新导入/生成 |
 | unlimited 约束 | 引用路径的全局速度约束为无限 | 改用有效约束输入；重算不会误删，路径名由 `timing.unlimitedPathNames` 保留 |
 | 零时长退化运动 | 当前配置使路径生成无法移动 | 换用可产生有效运动的配置；逐段警告不会被 wait 掩盖 |
@@ -159,12 +166,14 @@ if (recalculated.editable?.kind === 'pathplanner-auto') {
 1. 同批导入三份路径/自动文件，再应用同目录 `settings.json`。
 2. 默认导入应有默认配置和 named 未知警告；应用完整配置后来源变为 `full-config`，named 未知仍保留。
 3. 数值预览应约为 9.219360109 秒；Pickup 结束后有两段共 2 秒静止保持，`print hello` 标记位于约 4.136622553 秒。该标记不是零耗时实测。
-4. 02 在此基础上保存并重开会话，核对 #431 的警告往返。本轮未改 session，也未承诺新增 `timing` 字段被会话持久化。
-5. 07 对照日志时分别读取路径规划分量、2 秒声明等待和 named 未知列表；完整自动的实际结束时刻必须允许包含 named 耗时、实时起始状态引起的重生成及命令调度差异。
+4. 02 在此基础上保存并重开会话，核对 #431 的警告往返。named 警告串已恢复为 `named commands run in unknown time — not counted in the timeline` 原串，与 02 的 `session-warnings.test.ts` 逐字兼容；`unknownNamedCommands` 与 `isFullyResolved=false` 承载「不是已知零秒」语义。本轮已核对 02 提交 `72ddb6d` 的 `commandWarnings`/`editable` 保留逻辑，未改 `session.ts`。
+5. 07 对照日志时分别读取路径规划分量、2 秒声明等待和 named 未知列表；完整自动的实际结束时刻必须允许包含 named 耗时、实时起始状态引起的重生成及命令调度差异。07 与外部包消费者可直接从 `@pathblender/core` 导入 `AutoTiming`、`AutoCommandGroupFinding`、`AutoCommandGroupType` 三个类型。
 
 本轮只运行 Core 模拟/数值测试，没有执行上述浏览器或桌面界面步骤。
 
 ## 本轮实测
+
+首轮 06（基线 `f3e1f40c`、提交 `506a7986`）记录：
 
 - `npm test -w @pathblender/core -- pathplanner-commands.test.ts pathplanner-reference.test.ts pathplanner.test.ts profile-apply.test.ts`：103/103 通过。
 - `npm run build -w @pathblender/core`：通过；随后从包名导入的运行时入口经 `realpathSync` 确认落在本树 `packages/core/dist/index.js`，Example Auto 返回上述时间摘要。
@@ -172,12 +181,25 @@ if (recalculated.editable?.kind === 'pathplanner-auto') {
 - 独立树根目录 `npm test`：Core 418 通过、3 跳过；Web 1612 通过。3 个跳过均属 `hoot-samples.test.ts`，因为本机未提供既有测试要求的 CTRE 转换 WPILOG 文件；本任务没有下载该非授权入库样本，也没有把缺样本记为通过。
 - 最终日志位于 `engineering-log/attachments/p1-pathplanner-timing/` 的 `typecheck.txt`、`npm-test.txt` 和 `reference-report.txt`。首轮类型检查曾因测试使用当前 target 不含的 `findLast` 失败，改成既有 `.at()` 风格后重新执行完整门禁通过；首轮输出另存 `typecheck-initial.txt`。
 
-这些结果属于 Node 数值/行为测试和 Web 的 Vitest/jsdom 测试，不是浏览器、桌面安装或真实机器人验收。
+### 返修实测（2026-12-24，`506a7986` 上追加，#439 + 02 警告串兼容 + 两项 Minor）
+
+执行环境：派工模型 Kimi K3.2 Flash（按 Kimi K3.1 Pro Max 同等非 UI 职责），实际环境 `kimi-code/k3.2-flash`（Kimi Code Desktop），Node `v26.13.1`。全程仅运行无头 Node/Vitest，无音频输出、未改系统音量，未打开浏览器或桌面窗口。
+
+- **TDD 红→绿**：先补行为测试并在修复前源码上运行 `pathplanner-commands.test.ts`：**7 失败 / 14 通过（21）**（`rework-red.txt`）。其中负 `waitTime` 未抛错、`NaN`/`Infinity`/负 `seconds` 污染时钟、`"abc"`/`{}` 被静默标 `isFullyResolved=true`、14 层嵌套截断无警告且 `isFullyResolved=true`、named 警告带多余后缀均复现失败；带 `routeOptions` 的往返测试在 `session.ts:479` 真实抛出 `Error: invalid team route options`。修复后同一文件 **21/21 通过**，其中 12 层边界对照用例在修复前后均通过。
+- **定向测试**：`npx vitest run --root packages/core pathplanner-commands.test.ts pathplanner-reference.test.ts pathplanner.test.ts profile-apply.test.ts session.test.ts session-options.test.ts` → **6 文件 139/139 通过**（`rework-targeted.txt`）。
+- **06+02 汇合隔离验证**（在 `/tmp` 临时副本叠加 02 `72ddb6d2` 的 `session.ts`、`index.ts` 补丁、`session-warnings.test.ts` 与 `session-checks.test.ts`，不改任何工作树；临时副本验证后已删除）：
+  - 阴性对照：换回旧 06 `pathplanner-auto.ts` 时，`session-warnings.test.ts` 精确复现 **3 失败 / 3 通过**（`merge-02-with-old-06-control.txt`）。
+  - 修复后 06 + 02：全量 Core **33 文件通过，449 通过 / 3 跳过（452），退出码 0**，其中 `session-warnings.test.ts` **6/6**、`session-checks.test.ts` **17/17**、`pathplanner-commands.test.ts` **21/21**（`merge-02-plus-06-core-tests.txt`）。
+- **Core 构建**：`npm run build -w @pathblender/core` 通过（`rework-core-build.txt`）；构建后 `git status` 仅 4 个预期受控文件改动，无 `sw.js` 等生成噪音。对构建产物 `packages/core/dist` 另做真实 Node ESM 冒烟（`@pathblender/core` 包名解析落点核对、负 `waitTime` 抛 `ParseError`、非数值 `waitTime` 的 `isFullyResolved=false` 与警告、`routeOptions` 往返、`dist/index.d.ts` 三个类型导出），全部通过（`rework-dist-smoke.txt`）。
+- **类型检查**：独立树根目录 `npm run typecheck` 退出码 **0**，Core 与 Web 均通过（`rework-typecheck.txt`）。
+- **全量测试**：独立树根目录 `npm test` 退出码 **0**：Core **31 文件通过，426 通过 / 3 跳过（429）**；Web **150 文件通过，1612 通过 / 0 跳过（1612）**（`rework-npm-test.txt`）。3 个跳过仍全部来自 `hoot-samples.test.ts` 缺失本机 CTRE 转换 WPILOG 样本，与基线相同，未计入通过。
+
+以上结果属于 Node 数值/行为测试、构建产物冒烟和 Web 的 Vitest/jsdom 测试，不是浏览器、桌面安装或真实机器人验收。
 
 ## 未覆盖项与验收边界
 
 - 没有官方完整 `.auto` 调度输出；复合 golden 只验证声明式拼接。
 - 并发组仍是串行预览，没有实现 WPILib 子系统调度、命令中断、队伍 named 代码或真实并发轨迹。
-- 非常规表达式求值、负数/非有限等待、空 named 名及超过保护深度的原始结构未做上游运行验收。
+- 非常规表达式字符串（如非 `{val}` 的 `exp` 数学式）本仓不求值；上游对负值/非法 `waitTime` 的真机执行行为未做运行验收，本仓按不可信外部输入在导入时抛 `ParseError` 或显式降级。空 named 名的上游行为未单独做运行验收。
 - 未运行真实机器人、真实调度器、浏览器、桌面或真机日志对照；规划时间不能替代这些证据。
-- #431 会话恢复归 02，规划/日志数值对照归 07；本任务只提供现有轨迹类型、规划来源、结构化摘要和警告。
+- #431 会话恢复由 02 负责（本树未改 `session.ts`），规划/日志数值对照归 07；本任务只提供现有轨迹类型、规划来源、结构化摘要和警告，并验证带 `routeOptions` 的 Core `serializeSession → deserializeSession` 往返。

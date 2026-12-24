@@ -114,7 +114,13 @@ export type {
   DynamicsProvenance,
   ResolvedRobotConfig,
 } from './profile-apply';
-export type { AutoSegment, ParsedAuto } from './parsers/pathplanner-auto';
+export type {
+  AutoCommandGroupFinding,
+  AutoCommandGroupType,
+  AutoSegment,
+  AutoTiming,
+  ParsedAuto,
+} from './parsers/pathplanner-auto';
 export { generateAutoTrajectory, parseAutoStructure } from './parsers/pathplanner-auto';
 
 // PathPlanner trajectory generation (Phase 2 port, MIT-licensed upstream).
