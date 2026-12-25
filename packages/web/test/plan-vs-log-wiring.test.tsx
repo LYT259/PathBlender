@@ -1,9 +1,9 @@
 /**
- * Stage 07-2A integration tests: App.tsx Plan vs. Log comparison wiring &
- * standalone `compare-copy.ts` EN/ZH master copy.
+ * Stage 07-2A/07-2B integration tests: App.tsx Plan vs. Log comparison wiring &
+ * standalone `compare-copy.ts` EN/ZH master copy with all 43 UI locales.
  *
  * Covers:
- * 1. `compare-copy.ts` key/placeholder parity (en/zh) + English fallback.
+ * 1. `compare-copy.ts` key/placeholder parity (en/zh) + all 43 UI locales shipped.
  * 2. Imported plan (Example Auto.auto + Pickup/Score + settings.json) + WPILOG
  *    comparison end-to-end inside the workspace.
  * 3. Peak jump pauses playback and converts `planTimeS + startDelayS`, while
@@ -27,6 +27,7 @@ import {
   type Trajectory,
 } from '@pathblender/core';
 import { DEFAULT_PLAN_VS_LOG_LABELS } from '../src/components/PlanVsLogPanel';
+import { LANG_META } from '../src/i18n';
 import {
   compareEnglish,
   compareText,
@@ -199,13 +200,15 @@ describe('compare-copy standalone EN/ZH master dictionary', () => {
     expect(compareZh.headingMissingNote).not.toContain('0°');
   });
 
-  it('ships only en/en-GB/zh in Stage 07-2A and falls back to en for remaining locales', () => {
-    expect(Object.keys(compareTranslations).sort()).toEqual(['en', 'en-GB', 'zh']);
+  it('ships all 43 UI languages in Stage 07-2B with real fr/de translations', () => {
+    expect(Object.keys(compareTranslations).sort()).toEqual(Object.keys(LANG_META).sort());
+    expect(Object.keys(compareTranslations)).toHaveLength(43);
     expect(compareText('en', 'title')).toBe('Plan vs. Log');
     expect(compareText('zh', 'title')).toBe('规划 vs 实跑日志');
-    expect(compareText('fr', 'title')).toBe('Plan vs. Log');
+    expect(compareText('fr', 'title')).not.toBe('Plan vs. Log');
     expect(compareText('zh', 'peakAt', { t: '1.50 s' })).toBe('峰值 @ 1.50 s');
-    expect(compareText('de', 'peakAt', { t: '1.50 s' })).toBe('Peak @ 1.50 s');
+    expect(compareText('de', 'peakAt', { t: '1.50 s' })).toContain('1.50 s');
+    expect(compareText('de', 'peakAt', { t: '1.50 s' })).not.toBe('Peak @ 1.50 s');
   });
 });
 
