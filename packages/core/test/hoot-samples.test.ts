@@ -46,7 +46,11 @@ describe('sample README command contract (static; runs without the local fixture
   });
 });
 
-describe.skipIf(!samplePath())('real CTRE-converted WPILOG sample', () => {
+const SAMPLE_SKIP_REASON = samplePath()
+  ? ''
+  : ` (skipped: ${SAMPLE_FILE} not found; set HOOT_SAMPLE_DIR)`;
+
+describe.skipIf(!samplePath())(`real CTRE-converted WPILOG sample${SAMPLE_SKIP_REASON}`, () => {
   it('matches the recorded bytes (fixture pin)', () => {
     const path = samplePath()!;
     const sha = createHash('sha256').update(readFileSync(path)).digest('hex');

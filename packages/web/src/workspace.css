@@ -111,7 +111,10 @@ body.desktop.desktop-macos .workspace-toolbar { padding-left: 100px; }
 .conflict-panel .check-summary h2 { color: var(--fg); font-size: 17px; letter-spacing: -.025em; line-height: 1.3; margin: 0 0 9px; }
 .check-summary p, .check-summary small { display: block; font-size: 11px; color: var(--fg-dim); margin: 5px 0; line-height: 1.6; }
 .check-data-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px; background: var(--bg-card); border-radius: 7px; color: var(--fg-dim); font-size: 11px; margin: 0 0 18px; }
-.check-data-note .ui-icon { color: var(--oob); margin-top: 2px; }
+.check-data-note .ui-icon { color: var(--oob); margin-top: 2px; flex: none; }
+.check-restore-text { flex: 1; min-width: 0; line-height: 1.5; }
+.check-restore-dismiss { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 4px; line-height: 1; font-size: 14px; flex: none; opacity: 0.75; }
+.check-restore-dismiss:hover { opacity: 1; }
 .check-section-heading { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-dim); margin: 0 0 10px; }
 .conflict-count { font-size: 10px; padding: 0 5px; border-radius: 4px; color: var(--fg-dim); background: var(--badge-bg); }
 .conflict-count.bad { background: var(--badge-err-bg); color: var(--badge-err-fg); }

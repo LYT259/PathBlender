@@ -64,6 +64,67 @@ describe('saveAutosave / loadAutosave', () => {
     expect(back!.ui).toBeUndefined();
   });
 
+  it('round-trips check conditions and active warnings in the compact shape', () => {
+    const rs = robots();
+    rs[0]!.trajectory.warnings = ['named commands run in unknown time — not counted in the timeline'];
+    const checkConditions = { toleranceS: 0.5, fieldVariant: 'andymark' } as const;
+    expect(saveAutosave(rs, 'reefscape-2025', undefined, undefined, checkConditions)).toBe('saved');
+
+    const text = localStorage.getItem('pb.autosave.v1')!;
+    expect(text).not.toContain('\n');
+    const stored = JSON.parse(text) as Record<string, unknown>;
+    expect(stored.checks).toEqual(checkConditions);
+    expect(stored.conflicts).toBeUndefined();
+    expect(stored.collisionIntervals).toBeUndefined();
+    const back = loadAutosave()!;
+    expect(back.checks).toEqual({ ...checkConditions, issues: [] });
+    expect(back.robots[0]!.trajectory.warnings).toEqual(rs[0]!.trajectory.warnings);
+  });
+
+  it('keeps conditions and active warnings when quota fallback strips route libraries', async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('', { url: 'https://localhost/' });
+    vi.stubGlobal('localStorage', dom.window.localStorage);
+    vi.stubGlobal('Storage', dom.window.Storage);
+    const real = localStorage.setItem.bind(localStorage);
+    const owner = Object.hasOwn(localStorage, 'setItem') ? localStorage : Storage.prototype;
+    let refusals = 1;
+    const setItem = vi.spyOn(owner, 'setItem').mockImplementation((k, v) => {
+      if (refusals-- > 0) throw new DOMException('quota', 'QuotaExceededError');
+      real(k, v);
+    });
+    try {
+      const rs = withLibrary();
+      rs[0]!.trajectory.warnings = ['active timing warning'];
+      const checkConditions = { toleranceS: 0.5, fieldVariant: 'andymark' } as const;
+      expect(saveAutosave(rs, 'reefscape-2025', undefined, undefined, checkConditions)).toBe('saved');
+      const stored = JSON.parse(localStorage.getItem('pb.autosave.v1')!) as {
+        checks?: unknown;
+        robots: Array<{ warnings?: string[]; routeOptions?: unknown }>;
+      };
+      expect(stored.checks).toEqual(checkConditions);
+      expect(stored.robots[0]!.routeOptions).toBeUndefined();
+      expect(stored.robots[0]!.warnings).toEqual(['active timing warning']);
+      const back = loadAutosave()!;
+      expect(back.checks).toEqual({ ...checkConditions, issues: [] });
+      expect(back.robots[0]!.trajectory.warnings).toEqual(['active timing warning']);
+      expect(back.robots[0]!.routeOptions).toBeUndefined();
+    } finally {
+      setItem.mockRestore();
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  });
+
+  it('marks legacy autosaves with missing check conditions instead of reusing state', () => {
+    localStorage.setItem('pb.autosave.v1', serializeSession(robots(), 'rebuilt-2026'));
+    expect(loadAutosave()!.checks).toEqual({
+      toleranceS: 0,
+      fieldVariant: 'welded',
+      issues: ['checks-missing'],
+    });
+  });
+
   it('missing slot and unusable blobs fall back to null', () => {
     expect(loadAutosave()).toBeNull();
     localStorage.setItem('pb.autosave.v1', 'not a session');

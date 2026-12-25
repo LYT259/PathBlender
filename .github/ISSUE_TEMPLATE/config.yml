@@ -1,0 +1,13 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User Guide & FAQ / 使用指南与常见问题
+    url: https://github.com/LYT259/PathBlender/blob/beta/docs/user-guide.en.md
+    about: >-
+      Install steps, first-time workflow, supported formats, and FAQ.
+      安装步骤、首次上手、支持格式与常见问题先查使用指南。
+  - name: Questions & discussion / 使用问答与交流（Discussions）
+    url: https://github.com/LYT259/PathBlender/discussions
+    about: >-
+      Ask how to use PathBlender or discuss alliance coordination workflows.
+      For reproducible bugs use Bug / Import problem.
+      使用疑问与策略交流请走 Discussions；可复现故障请用 Bug 表单。

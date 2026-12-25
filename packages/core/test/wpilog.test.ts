@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   ParseError,
   buildSamples,
@@ -28,6 +28,10 @@ import {
   makeSession,
 } from '../src';
 import type { Trajectory, TrajectoryGap } from '../src';
+import {
+  buildWpilogReliabilityFixture,
+  WPILOG_RELIABILITY_EXPECTATION,
+} from './wpilog-reliability-fixture';
 
 /* ------------------------------------------------------------------ */
 /* Byte-exact WPILOG writer (test-side only, mirrors datalog.adoc)      */
@@ -467,6 +471,12 @@ describe('wpilog inspection', () => {
     const smv = inspection.schemas.layouts.get('SwerveModuleVelocity');
     expect(smv).toBeDefined();
     expect(smv!.sizeBytes).toBe(16);
+    expect(inspection.candidates).toHaveLength(0);
+    console.log(
+      `[wpilog-real] WPILIB_TBD_aba74b981a582b4b.wpilog: ${bytes.length} bytes, ` +
+      `${inspection.catalog.entries.length} entries, scan=${inspection.catalog.scan.stop}, ` +
+      `${inspection.candidates.length} pose candidates, ${inspection.autoIntervals.length} auto intervals`,
+    );
   });
 });
 
@@ -744,6 +754,119 @@ describe('wpilog extraction', () => {
     expect(traj.samples[3]!.x).toBeCloseTo(3, 6);
     expect(traj.samples[3]!.heading).toBeCloseTo(Math.PI / 2, 6);
     expect(traj.warnings.some((w) => w.includes('linear interpolation'))).toBe(true);
+  });
+});
+
+describe('wpilog reliability coverage', () => {
+  it('preserves the full 2.5 s auto interval from 1.0 s through 3.5 s', () => {
+    const log = buildWpilogReliabilityFixture();
+    const inspection = inspectWpilog(log, WPILOG_RELIABILITY_EXPECTATION.fileName);
+    expect(inspection.autoIntervals).toHaveLength(1);
+    expect(inspection.autoIntervals[0]).toMatchObject({ startUs: 1_000_000, endUs: 3_500_000 });
+    const pose = inspection.candidates[0]!;
+    const trajectory = extractWpilogTrajectory(log, inspection, {
+      pose: { mode: 'candidate', entryId: pose.entryId, elementIndex: 0 },
+      interval: { mode: 'auto', index: 0 },
+      lengthUnit: 'm',
+      headingUnit: 'rad',
+      name: 'interval.wpilog',
+    });
+    expect(pose.unitHint).toBe('m');
+    expect(trajectory.samples[0]).toMatchObject(WPILOG_RELIABILITY_EXPECTATION.first);
+    expect(trajectory.samples.at(-1)).toMatchObject(WPILOG_RELIABILITY_EXPECTATION.last);
+    expect(trajectory.durationS).toBe(WPILOG_RELIABILITY_EXPECTATION.durationS);
+    expect(trajectory.samples).toHaveLength(WPILOG_RELIABILITY_EXPECTATION.sampleCount);
+    expect(trajectory.gaps ?? []).toHaveLength(0);
+  });
+
+  it('keeps multiple auto intervals separate and preserves stationary time', () => {
+    const log = buildRobotLog({
+      poseSamples: [0, 1, 2, 4, 6].map((tS) => ({ tS, x: 2, y: 3, headingRad: 0.4 })),
+      controlWord: [
+        { tS: 0, enabled: false, autonomous: false },
+        { tS: 1, enabled: true, autonomous: true },
+        { tS: 2, enabled: false, autonomous: false },
+        { tS: 4, enabled: true, autonomous: true },
+        { tS: 6, enabled: true, autonomous: false },
+      ],
+    });
+    const inspection = inspectWpilog(log, 'multi-auto.wpilog');
+    expect(inspection.autoIntervals.map((interval) => [interval.startUs, interval.endUs])).toEqual([
+      [1_000_000, 2_000_000],
+      [4_000_000, 6_000_000],
+    ]);
+    const pose = inspection.candidates[0]!;
+    const trajectory = extractWpilogTrajectory(log, inspection, {
+      pose: { mode: 'candidate', entryId: pose.entryId, elementIndex: 0 },
+      interval: { mode: 'auto', index: 1 },
+      lengthUnit: 'm',
+      headingUnit: 'rad',
+      name: 'multi-auto.wpilog',
+    });
+    expect(trajectory.samples.map((sample) => sample.t)).toEqual([0, 2]);
+    expect(trajectory.durationS).toBe(2);
+    expect(trajectory.gaps ?? []).toHaveLength(0);
+    expect(trajectory.samples.every((sample) => sample.vx === 0 && sample.vy === 0 && sample.omega === 0)).toBe(true);
+  });
+
+  it('ranks a measured pose above a target pose for selection', () => {
+    const writer = new WpilogWriter();
+    registerPoseSchemas(writer);
+    const target = writer.start('NT:/Drive/TargetPose', 'struct:Pose2d');
+    const measured = writer.start('NT:/Drive/EstimatedPose', 'struct:Pose2d');
+    for (let index = 0; index < 60; index++) {
+      writer.data(target, index * 1_000_000, f64(8, 8, 0));
+    }
+    writer.data(measured, 0, f64(1, 2, 0));
+    writer.data(measured, 1_000_000, f64(1.1, 2, 0));
+    const inspection = inspectWpilog(writer.bytes(), 'candidate-ranking.wpilog');
+    expect(inspection.candidates[0]!.entryName).toBe('NT:/Drive/EstimatedPose');
+    expect(inspection.candidates[0]!.likelyTarget).toBe(false);
+    expect(inspection.candidates.find((candidate) => candidate.entryId === target)?.likelyTarget).toBe(true);
+  });
+
+  it('keeps missing heading explicit instead of inventing measured orientation', () => {
+    const writer = new WpilogWriter();
+    const pose = writer.start('NT:/Drivetrain/Pose', 'double[]');
+    writer.data(pose, 1_000_000, f64(1, 2));
+    writer.data(pose, 3_500_000, f64(1, 2));
+    const log = writer.bytes();
+    const inspection = inspectWpilog(log, 'headingless.wpilog');
+    const candidate = inspection.candidates[0]!;
+    expect(candidate.hasHeading).toBe(false);
+    const trajectory = extractWpilogTrajectory(log, inspection, {
+      pose: { mode: 'candidate', entryId: candidate.entryId, elementIndex: 0 },
+      interval: { mode: 'manual', startS: 1, endS: 3.5 },
+      lengthUnit: 'm',
+      headingUnit: 'rad',
+      name: 'headingless.wpilog',
+    });
+    expect(trajectory.samples.map((sample) => sample.heading)).toEqual([0, 0]);
+    expect(trajectory.warnings.some((warning) => warning.includes('heading missing'))).toBe(true);
+    expect(trajectory.durationS).toBe(2.5);
+  });
+
+  it('sorts out-of-order records, keeps the last duplicate, and reports edge coverage accurately', () => {
+    const writer = new WpilogWriter();
+    const pose = writer.start('NT:/Drivetrain/Pose', 'double[]');
+    writer.data(pose, 3_500_000, f64(4, 2, 0));
+    writer.data(pose, 1_000_000, f64(1, 2, 0));
+    writer.data(pose, 2_000_000, f64(2, 2, 0));
+    writer.data(pose, 1_000_000, f64(1.5, 2, 0));
+    const log = writer.bytes();
+    const inspection = inspectWpilog(log, 'out-of-order.wpilog');
+    const candidate = inspection.candidates[0]!;
+    const trajectory = extractWpilogTrajectory(log, inspection, {
+      pose: { mode: 'candidate', entryId: candidate.entryId, elementIndex: 0 },
+      interval: { mode: 'manual', startS: 1, endS: 3.5 },
+      lengthUnit: 'm',
+      headingUnit: 'rad',
+      name: 'out-of-order.wpilog',
+    });
+    expect(trajectory.samples.map((sample) => sample.t)).toEqual([0, 1, 2.5]);
+    expect(trajectory.samples[0]!.x).toBe(1.5);
+    expect(trajectory.durationS).toBe(2.5);
+    expect(trajectory.warnings.some((warning) => warning.includes('no pose coverage'))).toBe(false);
   });
 });
 
@@ -1033,21 +1156,36 @@ describe('wpilog collision semantics', () => {
 
 const FIXTURE_DIR = process.env.WPILog_FIXTURE_DIR;
 
+const LARGE_FIXTURE_FILES = ['FRC_20241110_165657__Q68.wpilog', 'FRC_20250727_235138__E14.wpilog', 'FRC_20251109_211045__E2.wpilog'];
+let largeFixtureExecuted = 0;
+const missingLargeFixtures: string[] = [];
+
 describe('wpilog large real fixtures', () => {
-  const files = ['FRC_20241110_165657__Q68.wpilog', 'FRC_20250727_235138__E14.wpilog', 'FRC_20251109_211045__E2.wpilog'];
-  for (const file of files) {
-    it(`inspects ${file} when present locally`, () => {
-      const path = FIXTURE_DIR ? resolve(FIXTURE_DIR, file) : resolve('/tmp/wpilog-samples', file);
-      if (!existsSync(path)) return; // documented skip: see samples/wpilog/README.md
-      const bytes = new Uint8Array(readFileSync(path));
-      const started = Date.now();
-      const inspection = inspectWpilog(bytes, file);
-      const ms = Date.now() - started;
-      expect(inspection.warnings.some((w) => w.startsWith('corrupt timestamp'))).toBe(false);
-      // Shape varies per log; what must hold everywhere is a non-empty
-      // catalog and a finished scan (these are smoke/no-crash checks).
-      expect(inspection.catalog.entries.length).toBeGreaterThan(0);
-      console.log(`[wpilog] ${file}: ${bytes.length} bytes, ${inspection.catalog.entries.length} entries, ${inspection.candidates.length} pose candidates, ${inspection.autoIntervals.length} auto intervals in ${ms} ms`);
-    });
+  for (const file of LARGE_FIXTURE_FILES) {
+    const path = FIXTURE_DIR ? resolve(FIXTURE_DIR, file) : resolve('/tmp/wpilog-samples', file);
+    const available = existsSync(path);
+    if (!available) missingLargeFixtures.push(file);
+    it.skipIf(!available)(
+      `inspects ${file} when present locally${available ? '' : ' (skipped: file not found; set WPILog_FIXTURE_DIR)'}`,
+      () => {
+        largeFixtureExecuted++;
+        const bytes = new Uint8Array(readFileSync(path));
+        const started = Date.now();
+        const inspection = inspectWpilog(bytes, file);
+        const ms = Date.now() - started;
+        expect(inspection.warnings.some((w) => w.startsWith('corrupt timestamp'))).toBe(false);
+        // Shape varies per log; what must hold everywhere is a non-empty
+        // catalog and a finished scan (these are smoke/no-crash checks).
+        expect(inspection.catalog.entries.length).toBeGreaterThan(0);
+        console.log(`[wpilog] ${file}: ${bytes.length} bytes, ${inspection.catalog.entries.length} entries, ${inspection.candidates.length} pose candidates, ${inspection.autoIntervals.length} auto intervals in ${ms} ms`);
+      },
+    );
   }
+});
+
+afterAll(() => {
+  console.log(
+    `[wpilog-large] executed=${largeFixtureExecuted}/${LARGE_FIXTURE_FILES.length}; skipped=${missingLargeFixtures.length}` +
+    (missingLargeFixtures.length > 0 ? ` (${missingLargeFixtures.join(', ')})` : ''),
+  );
 });

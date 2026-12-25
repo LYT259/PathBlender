@@ -123,6 +123,7 @@ interface LoadedFixture {
 interface RunResult {
   samples: TrajectorySample[];
   durationS: number;
+  timing?: ReturnType<typeof generateAutoTrajectory>['timing'];
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +331,11 @@ function runFixture(fixture: LoadedFixture): RunResult {
   );
   const { config } = resolveRobotConfig(profile);
   const generated = generateAutoTrajectory(auto, config);
-  return { samples: generated.samples, durationS: trajectoryDuration(generated.samples) };
+  return {
+    samples: generated.samples,
+    durationS: trajectoryDuration(generated.samples),
+    timing: generated.timing,
+  };
 }
 
 const DEG = 180 / Math.PI;
@@ -949,8 +954,86 @@ describe('reference harness comparators (constructed samples)', () => {
 // The gate + the official acceptance suite.
 // ---------------------------------------------------------------------------
 
+function summarizeFixture(fixture: LoadedFixture, run: RunResult): Record<string, unknown> {
+  const first = run.samples[0]!;
+  const last = run.samples.at(-1)!;
+  const speeds = run.samples.map(speedOf);
+  let peakAccel = 0;
+  for (let i = 1; i < run.samples.length; i++) {
+    const dt = run.samples[i]!.t - run.samples[i - 1]!.t;
+    if (dt > 1e-9) peakAccel = Math.max(peakAccel, (speeds[i]! - speeds[i - 1]!) / dt);
+  }
+
+  const worst = {
+    position: { tS: 0, errorM: 0 },
+    heading: { tS: 0, errorDeg: 0 },
+    speed: { tS: 0, errorMPS: 0 },
+  };
+  for (const golden of fixture.goldenStates) {
+    const actual = sampleTrajectory(run.samples, golden.t);
+    if (!actual) continue;
+    const positionError = Math.hypot(actual.x - golden.x, actual.y - golden.y);
+    if (positionError > worst.position.errorM) {
+      worst.position = { tS: golden.t, errorM: positionError };
+    }
+    const headingError = angleDeltaDeg(actual.heading * DEG, golden.holonomicRotDeg);
+    if (headingError > worst.heading.errorDeg) {
+      worst.heading = { tS: golden.t, errorDeg: headingError };
+    }
+    const speedError = Math.abs(speedOf(actual) - golden.linearVelocity);
+    if (speedError > worst.speed.errorMPS) {
+      worst.speed = { tS: golden.t, errorMPS: speedError };
+    }
+  }
+
+  const expected = fixture.expected;
+  const maxCapExcess = Math.max(
+    0,
+    ...(expected.caps ?? []).map((cap) =>
+      Math.max(...run.samples.map((sample) => speedOf(sample) - cap.maxVelocityMPS)),
+    ),
+  );
+  return {
+    name: fixture.name,
+    kind: fixture.kind,
+    referenceBasis: fixture.kind === 'path'
+      ? 'official wheel single-path output'
+      : 'declared composite of official wheel segment outputs; not a scheduler result',
+    configuration: 'pinned settings.json applied through the real profile pipeline',
+    expected,
+    actual: {
+      durationS: run.durationS,
+      startSpeedMPS: speedOf(first),
+      endSpeedMPS: speedOf(last),
+      endX: last.x,
+      endY: last.y,
+      endHeadingDeg: last.heading * DEG,
+      maxSpeedMPS: Math.max(...speeds),
+      peakAccelMPSSq: peakAccel,
+      timing: run.timing,
+    },
+    delta: {
+      durationS: run.durationS - expected.durationS!,
+      durationRelative: Math.abs(run.durationS - expected.durationS!) / expected.durationS!,
+      endPositionM: Math.hypot(last.x - expected.endX!, last.y - expected.endY!),
+      endHeadingDeg: angleDeltaDeg(last.heading * DEG, expected.endHeadingDeg!),
+      maxSpeedMPS: Math.max(...speeds) - expected.maxSpeedMPS!,
+      peakAccelMPSSq: peakAccel - expected.peakAccelMPSSq!,
+      maxCapExcessMPS: maxCapExcess,
+    },
+    tolerances: fixture.tolerances,
+    worstAtGoldenTimes: worst,
+  };
+}
+
 const FIXTURE_DIR = resolve(__dirname, '../../../samples/pathplanner/reference');
 const fixtures = loadReferenceFixtures(FIXTURE_DIR);
+const referenceReports: Record<string, unknown>[] = [];
+afterAll(() => {
+  if (process.env.PATHBLENDER_REFERENCE_REPORT === '1') {
+    console.log(`PATHBLENDER_REFERENCE_REPORT ${JSON.stringify(referenceReports, null, 2)}`);
+  }
+});
 
 describe.skipIf(fixtures.length === 0)('official PathPlanner v2025.2.7 reference acceptance', () => {
   // Guard both ways: with fixtures on disk this fails if the loader ever
@@ -982,9 +1065,33 @@ describe.skipIf(fixtures.length === 0)('official PathPlanner v2025.2.7 reference
         expect(checkPoses(run(), fixture)).toEqual([]);
       });
 
+      it('produces a reproducible numeric evidence summary', () => {
+        const summary = summarizeFixture(fixture, run());
+        referenceReports.push(summary);
+        expect((summary['actual'] as { durationS: number }).durationS).toBe(run().durationS);
+        expect((summary['delta'] as { durationRelative: number }).durationRelative)
+          .toBeLessThanOrEqual(fixture.tolerances.durationRelTol);
+      });
+
       if (fixture.expected.joins?.length) {
         it('matches official auto segment joins', () => {
           expect(checkJoins(run(), fixture)).toEqual([]);
+        });
+      }
+
+      if (fixture.kind === 'auto') {
+        it('keeps the composite named command unknown and its waits explicit', () => {
+          const timing = run().timing;
+          expect(timing).toMatchObject({
+            declaredWaitS: 2,
+            unknownNamedCommands: ['print hello'],
+            approximatedGroups: [],
+            unsupportedCommandTypes: [],
+            missingPathNames: [],
+            isFullyResolved: false,
+          });
+          expect(timing!.previewDurationS).toBe(run().durationS);
+          expect(timing!.plannedPathS).toBeCloseTo(run().durationS - 2, 9);
         });
       }
     });

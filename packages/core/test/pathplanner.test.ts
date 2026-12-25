@@ -324,6 +324,7 @@ describe('.auto routine semantics', () => {
     ]);
     expect(auto.commandWarnings).toEqual([
       '"deadline" command group approximated as sequential — the group ends when its first command finishes, so the summed duration is an upper-bound estimate',
+      '"deadline" command group has 2 path branches; the sequential preview cannot represent concurrent drive requirements',
     ]);
 
     const traj = parsePathPlannerAuto(autoJson, 'Deadline.auto', resolveSamplePaths);

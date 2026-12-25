@@ -352,24 +352,25 @@ export function applyProfileToTrajectory(traj: Trajectory, profile: RobotProfile
     const auto = editable.auto;
     const generated = generateAutoTrajectory(auto, config);
     if (generated.samples.length < 2) return base;
-    // Same unlimited-constraints honesty marker the single-path branch
-    // re-issues: regenerating through a routine must not lose it.
-    if (Object.values(auto.paths).some((p) => !Number.isFinite(p.globalConstraints.maxVelocityMPS))) {
+    if (generated.timing.unlimitedPathNames.length > 0) {
       warnings.push('path has unlimited global constraints; results may be unrealistic');
     }
+    warnings.push(...generated.warnings);
     // Degenerate zero-duration motion is flagged per generated segment by
     // generateAutoTrajectory; a routine-level total-duration check would be
     // masked by legitimate waits (the segments the routine chains between).
     const durationS = trajectoryDuration(generated.samples);
-    warnings.push(...generated.warnings);
     return {
       ...base,
-      editable: { kind: 'pathplanner-auto', auto },
+      editable: {
+        kind: 'pathplanner-auto',
+        auto: { ...auto, timing: generated.timing },
+      },
       samples: generated.samples,
       durationS,
       events: generated.events,
       timingSource,
-      warnings,
+      warnings: [...new Set(warnings)],
     };
   }
 

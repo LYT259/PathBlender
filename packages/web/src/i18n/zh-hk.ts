@@ -53,7 +53,7 @@ export const zhHkOverrides: Partial<Record<MessageKey, string>> = {
   'workspace.details': '機械人',
   'workspace.closeRobotDetails': '關閉機械人詳情',
   'checks.singleBody': '已檢查場地邊界。再匯入一部機械人，即可檢查路徑衝突。',
-  'checks.hidden': '包含 {n} 部已隱藏的機械人',
+  'checks.hidden': '已檢查 {checked} 部可見機械人 · 已排除 {hidden} 部隱藏',
   'robots.data': '機械人資料',
   'robots.title': '機械人 ({n})',
   'robots.applyProfile': '機械人參數',

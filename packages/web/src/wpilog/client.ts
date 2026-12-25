@@ -2,8 +2,8 @@
  * WPILOG parse client: runs inspection/extraction in a Web Worker when the
  * platform offers one so a large log never blocks the UI thread, and falls
  * back to direct (synchronous) calls otherwise — jsdom tests and older
- * WebViews take the same code path. Inspection transfers the bytes to the
- * worker (no copy); extraction is a one-shot worker per call so any number
+ * WebViews take the same code path. Inspection clones the bytes so the caller
+ * can reuse them; extraction is a one-shot worker per call so any number
  * of files can be confirmed in one pass.
  */
 
@@ -42,26 +42,47 @@ export function createWpilogClient(onProgress?: WpilogProgress): WpilogClient {
  *  and rejects their promises — a cancelled dialog can never receive a late
  *  trajectory (acceptance report: late worker reply still called onDone). */
 function workerInspectClient(worker: Worker, onProgress?: WpilogProgress): WpilogClient {
-  let pendingResolve: ((value: WpilogInspection) => void) | null = null;
-  let pendingReject: ((error: unknown) => void) | null = null;
+  let activeInspection: {
+    id: number;
+    resolve: (value: WpilogInspection) => void;
+    reject: (error: unknown) => void;
+  } | null = null;
+  let nextRequestId = 1;
   let disposed = false;
   const liveExtractions = new Set<{ worker: Worker; reject: (error: unknown) => void }>();
   worker.onmessage = (event: MessageEvent) => {
-    const data = event.data as { type: string; inspection?: WpilogInspection; message?: string; progress?: number };
+    const data = event.data as {
+      type: string;
+      inspection?: WpilogInspection;
+      message?: string;
+      progress?: number;
+      requestId?: number;
+    };
+    const pending = activeInspection;
     if (data.type === 'inspection' && data.inspection) {
-      pendingResolve?.(data.inspection);
+      if (!pending || (data.requestId !== undefined && data.requestId !== pending.id)) return;
+      activeInspection = null;
+      pending.resolve(data.inspection);
     } else if (data.type === 'error') {
-      pendingReject?.(new Error(data.message ?? 'wpilog worker failed'));
+      if (!pending || (data.requestId !== undefined && data.requestId !== pending.id)) return;
+      activeInspection = null;
+      pending.reject(new Error(data.message ?? 'wpilog worker failed'));
     } else if (data.type === 'progress') {
       onProgress?.(data.progress ?? 0);
     }
   };
   worker.onerror = (event) => {
-    pendingReject?.(new Error((event as ErrorEvent).message ?? 'wpilog worker failed'));
+    const pending = activeInspection;
+    if (!pending) return;
+    activeInspection = null;
+    pending.reject(new Error((event as ErrorEvent).message ?? 'wpilog worker failed'));
   };
   const disposeAll = () => {
     if (disposed) return;
     disposed = true;
+    const pending = activeInspection;
+    activeInspection = null;
+    pending?.reject(new Error('wpilog parse cancelled'));
     for (const live of liveExtractions) {
       live.worker.terminate();
       live.reject(new Error('wpilog parse cancelled'));
@@ -71,12 +92,22 @@ function workerInspectClient(worker: Worker, onProgress?: WpilogProgress): Wpilo
   };
   return {
     inspect(bytes, fileName) {
+      if (disposed) return Promise.reject(new Error('wpilog parse cancelled'));
+      const previous = activeInspection;
+      activeInspection = null;
+      previous?.reject(new Error('wpilog parse superseded'));
+      const id = nextRequestId++;
       return new Promise<WpilogInspection>((resolve, reject) => {
-        pendingResolve = resolve;
-        pendingReject = reject;
+        const pending = { id, resolve, reject };
+        activeInspection = pending;
         onProgress?.(0);
-        // Clone, not transfer: the caller keeps its bytes for extraction.
-        worker.postMessage({ type: 'inspect', bytes, fileName });
+        try {
+          // Clone, not transfer: the caller keeps its bytes for extraction.
+          worker.postMessage({ type: 'inspect', bytes, fileName, requestId: id });
+        } catch (error) {
+          if (activeInspection === pending) activeInspection = null;
+          reject(error);
+        }
       });
     },
     extract(bytes, inspection, selection) {

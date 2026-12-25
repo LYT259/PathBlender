@@ -114,7 +114,13 @@ export type {
   DynamicsProvenance,
   ResolvedRobotConfig,
 } from './profile-apply';
-export type { AutoSegment, ParsedAuto } from './parsers/pathplanner-auto';
+export type {
+  AutoCommandGroupFinding,
+  AutoCommandGroupType,
+  AutoSegment,
+  AutoTiming,
+  ParsedAuto,
+} from './parsers/pathplanner-auto';
 export { generateAutoTrajectory, parseAutoStructure } from './parsers/pathplanner-auto';
 
 // PathPlanner trajectory generation (Phase 2 port, MIT-licensed upstream).
@@ -168,8 +174,19 @@ export {
   serializeSession,
   sessionDuration,
   hasEmptyArrangement,
+  SESSION_TOLERANCE_MAX_S,
 } from './session';
-export type { SessionFileV1, SessionTrajectory, SessionRouteOption, SessionProfileOption, SessionSerializeOptions } from './session';
+export type {
+  SessionCheckConditions,
+  SessionCheckIssue,
+  SessionCheckState,
+  SessionFieldVariant,
+  SessionFileV1,
+  SessionTrajectory,
+  SessionRouteOption,
+  SessionProfileOption,
+  SessionSerializeOptions,
+} from './session';
 
 export { displayAlliance, flipTrajectoryForTeam, setTeamAlliance } from './team-alliance';
 
@@ -207,3 +224,27 @@ export {
 export type { MotionState, RobotVisualGeometry, SeasonRobotProfile } from './robot-geometry';
 export { activeActionsAt, groupedActionsAt, normalizeActionWord } from './action-words';
 export type { ActionWord, ActionKind, ActionGroup } from './action-words';
+
+export {
+  DEFAULT_PLAN_VS_LOG_MAX_AUTO_OFFSET_S,
+  DEFAULT_PLAN_VS_LOG_MAX_SERIES_POINTS,
+  DEFAULT_PLAN_VS_LOG_STEP_S,
+  comparePlanVsLog,
+} from './compare/plan-vs-log';
+export type {
+  PlanVsLogCaveatCode,
+  PlanVsLogCoverage,
+  PlanVsLogEndpointDiff,
+  PlanVsLogGapSummary,
+  PlanVsLogHeadingError,
+  PlanVsLogHeadingExtremum,
+  PlanVsLogOptions,
+  PlanVsLogPositionError,
+  PlanVsLogPositionExtremum,
+  PlanVsLogResult,
+  PlanVsLogSeriesPoint,
+  PlanVsLogStartEndDiff,
+  PlanVsLogTimeAlignment,
+  PlanVsLogVelocityError,
+  PlanVsLogVelocityExtremum,
+} from './compare/plan-vs-log';

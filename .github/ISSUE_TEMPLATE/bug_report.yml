@@ -1,0 +1,124 @@
+name: Bug / Import problem
+description: Report a reproducible bug or path import problem / 报告可复现缺陷或路径导入问题
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for bugs, crashes, and file import failures. For usage questions, use [Discussions](https://github.com/LYT259/PathBlender/discussions). 使用疑问请走 Discussions。
+
+        **Privacy / 隐私承诺**: We never ask you to upload private team path files — error text and minimal steps are usually enough. 绝不会要求上传队伍私有路径文件，通常报错文字就够。Only attach a file if your team chooses to share it: one **scrubbed** route (remove team numbers and private comments) is better than a whole `deploy` folder. 如自愿附文件，建议单条脱敏路径，不要上传整个 deploy 目录。
+
+  - type: input
+    id: app-version
+    attributes:
+      label: App version / 应用版本
+      description: >-
+        Open Preferences (Ctrl/Cmd+,) → About tab to see `Version …` and click **Copy version info**
+        (macOS desktop: PathBlender → About PathBlender). Paste the full string, or the release tag you downloaded.
+        在「Preferences（设置）→ About（关于）」查看版本，可点 Copy version info 复制完整版本号。
+      placeholder: "0.1.10-beta.27"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Runtime environment / 运行环境
+      description: Pick the build you ran (Windows online and offline installers are packaged differently). 请选择实际运行的安装包或网页版。
+      options:
+        - Desktop macOS
+        - Desktop Windows online
+        - Desktop Windows offline
+        - Desktop Linux DEB
+        - Desktop Linux AppImage
+        - Desktop Linux RPM
+        - Web browser
+    validations:
+      required: true
+
+  - type: input
+    id: os-browser-version
+    attributes:
+      label: OS / browser version / 系统与浏览器版本
+      description: >-
+        Desktop: OS version (and chip if macOS), e.g. macOS 15.2 (Apple Silicon), Windows 11 23H2, Ubuntu 24.04.
+        Web: browser name and version, e.g. Chrome 131.0 or Safari 18.2. 桌面填系统版本；网页填浏览器名称与版本。
+      placeholder: "Windows 11 23H2 / Chrome 131.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: export-tool
+    attributes:
+      label: Export tool / 导出工具
+      description: >-
+        Which tool produced the file(s)? Most import failures come from format changes between tool releases. Select all that apply.
+        文件由哪个工具导出？多数导入失败源于新版工具格式变动；可多选。与文件无关的问题可不选。
+      multiple: true
+      options:
+        - Choreo
+        - PathPlanner
+        - 103 .ghostauto
+        - WPILib .wpilog
+        - CTRE .hoot
+        - Other
+
+  - type: input
+    id: export-tool-version
+    attributes:
+      label: Export tool version / 导出工具版本（选填）
+      description: >-
+        Version of the export tool itself (from its About dialog or project settings), not PathBlender's version.
+        For `.wpilog` converted from `.hoot`, note how it was converted (e.g. Phoenix Tuner on web). 导出工具自身的版本号；`.hoot` 转换而来的 `.wpilog` 请注明转换方式。
+      placeholder: "2026.1.0"
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened / 发生了什么
+      description: >-
+        Actual behavior, wrong result, or where it fails. If an import failed, mention any warning dialog or message shown.
+        实际现象、错误结果或失败位置；若导入失败，请说明是否弹出警告或提示。
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior / 预期行为
+      description: What you expected to happen instead. 预期应该出现什么结果。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Minimal steps to reproduce / 最小复现步骤
+      description: >-
+        Smallest numbered steps that trigger it (which files imported in one batch, what you clicked, playhead time).
+        写出触发问题的最小步骤（同一批导入了哪些文件、点了什么、播放头时间）。
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: error-text
+    attributes:
+      label: Error text (verbatim) / 报错原文（照抄）
+      description: >-
+        Copy the exact error or warning text — do not paraphrase; it names the parser and reason.
+        If no error text appears on screen, type "None shown". 原样复制报错/警告文字，不要改写；若界面没有报错文字，填 None shown。
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Optional attachments or notes / 补充材料（选填）
+      description: >-
+        Screenshots, console logs, or one scrubbed route file your team chose to share (drag files into this box).
+        Optional — never upload a whole team deploy folder. 可选：截图、日志或自愿分享的单条脱敏路线（可直接拖入本框）；无需也不要上传整个 deploy 目录。
