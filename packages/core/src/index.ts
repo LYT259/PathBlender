@@ -168,8 +168,19 @@ export {
   serializeSession,
   sessionDuration,
   hasEmptyArrangement,
+  SESSION_TOLERANCE_MAX_S,
 } from './session';
-export type { SessionFileV1, SessionTrajectory, SessionRouteOption, SessionProfileOption, SessionSerializeOptions } from './session';
+export type {
+  SessionCheckConditions,
+  SessionCheckIssue,
+  SessionCheckState,
+  SessionFieldVariant,
+  SessionFileV1,
+  SessionTrajectory,
+  SessionRouteOption,
+  SessionProfileOption,
+  SessionSerializeOptions,
+} from './session';
 
 export { displayAlliance, flipTrajectoryForTeam, setTeamAlliance } from './team-alliance';
 
