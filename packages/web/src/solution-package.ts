@@ -23,10 +23,12 @@ import type {
   FieldPackage,
   ObstacleCollisionInterval,
   OutOfBoundsInterval,
+  SessionCheckConditions,
   SessionTrajectory,
 } from '@pathblender/core';
 import { serializeSession } from '@pathblender/core';
 import { renderFieldFrame, fitViewFor } from './canvas2d-render';
+import type { ImportOriginalsStore } from './import-originals';
 import type { RobotLabelMemory } from './robot-label-layout';
 import { MK5I_MODULE_TOP_URL } from './robot-sprites';
 import { buildZip, type ZipEntry } from './zip';
@@ -77,10 +79,14 @@ export interface SolutionPackageOptions {
   /** serializeSession's field argument (custom-field calibration only). */
   customFieldForSession: FieldPackage | undefined;
   fieldImageUrl?: string;
-  /** relPath → File, captured at import time (App keeps the store). */
-  rawFiles: ReadonlyMap<string, File>;
-  /** robot id → applied settings.json file. */
-  settingsFiles: ReadonlyMap<string, File>;
+  /** Legacy relPath → File map (tests only; App passes originalStore). */
+  rawFiles?: ReadonlyMap<string, File>;
+  /** Legacy robot id → settings.json map (tests only; App passes originalStore). */
+  settingsFiles?: ReadonlyMap<string, File>;
+  /** Strict per-robot import original ownership store (#432/#437). */
+  originalStore?: Pick<ImportOriginalsStore, 'getOriginals'>;
+  /** Active collision check conditions persisted into exported .pb files (#430). */
+  checkConditions?: SessionCheckConditions;
   conflicts: CollisionInterval[];
   bounds: OutOfBoundsInterval[];
   obstacleHits?: ObstacleCollisionInterval[];
@@ -134,8 +140,9 @@ export interface TeamArtifact {
  */
 export function teamArtifacts(
   robots: readonly SessionTrajectory[],
-  rawFiles: ReadonlyMap<string, File>,
-  settingsFiles: ReadonlyMap<string, File>,
+  rawFiles: ReadonlyMap<string, File> = new Map(),
+  settingsFiles: ReadonlyMap<string, File> = new Map(),
+  originalStore?: Pick<ImportOriginalsStore, 'getOriginals'>,
 ): TeamArtifact[] {
   const used = new Set<string>();
   return robots.map((robot, index) => {
@@ -147,20 +154,27 @@ export function teamArtifacts(
     for (let n = 2; used.has(dirName); n++) dirName = `${identity || dirName}-${n}`;
     used.add(dirName);
 
-    const relPaths: string[] = [];
-    for (const option of robot.routeOptions ?? []) relPaths.push(option.relPath);
-    for (const option of robot.profileOptions ?? []) relPaths.push(option.relPath);
-    const originalFiles: Array<{ relPath: string; file: File }> = [];
-    const seen = new Set<string>();
-    for (const relPath of relPaths) {
-      const file = rawFiles.get(relPath);
-      if (file && !seen.has(relPath)) {
-        seen.add(relPath);
-        originalFiles.push({ relPath, file });
+    let originalFiles: Array<{ relPath: string; file: File }>;
+    if (originalStore) {
+      // Strict per-robot ownership: never fall back to relPath maps so
+      // same-name imports stay isolated and .pb-restored teams never borrow.
+      originalFiles = originalStore.getOriginals(robot).map((f) => ({ relPath: f.relPath, file: f.file }));
+    } else {
+      const relPaths: string[] = [];
+      for (const option of robot.routeOptions ?? []) relPaths.push(option.relPath);
+      for (const option of robot.profileOptions ?? []) relPaths.push(option.relPath);
+      originalFiles = [];
+      const seen = new Set<string>();
+      for (const relPath of relPaths) {
+        const file = rawFiles.get(relPath);
+        if (file && !seen.has(relPath)) {
+          seen.add(relPath);
+          originalFiles.push({ relPath, file });
+        }
       }
+      const settings = settingsFiles.get(traj.id);
+      if (settings) originalFiles.push({ relPath: settings.name, file: settings });
     }
-    const settings = settingsFiles.get(traj.id);
-    if (settings) originalFiles.push({ relPath: settings.name, file: settings });
     return { robot, dirName, originalFiles };
   });
 }
@@ -447,7 +461,7 @@ ${o.videoMime && !o.videoMime.includes('mp4') ? '\nThe browser could not record 
 export async function buildSolutionPackage(o: SolutionPackageOptions): Promise<SolutionPackageResult> {
   const now = o.now ?? new Date();
   const videoSeconds = FIXED_VIDEO_SECONDS;
-  const teams = teamArtifacts(o.robots, o.rawFiles, o.settingsFiles);
+  const teams = teamArtifacts(o.robots, o.rawFiles, o.settingsFiles, o.originalStore);
   const capture = o.capture ?? {};
 
   o.onProgress?.('rendering');
@@ -512,13 +526,14 @@ export async function buildSolutionPackage(o: SolutionPackageOptions): Promise<S
     customField: o.fieldId === 'custom',
     hiddenCount: o.robots.length - o.visibleRobots.length,
   })) });
-  entries.push({ name: '完整方案.pb', data: new TextEncoder().encode(serializeSession(o.robots, o.fieldId, o.customFieldForSession)) });
+  const sessionOpts = o.checkConditions ? { checkConditions: o.checkConditions } : undefined;
+  entries.push({ name: '完整方案.pb', data: new TextEncoder().encode(serializeSession(o.robots, o.fieldId, o.customFieldForSession, sessionOpts)) });
   if (video) entries.push({ name: `回放.${video.ext}`, data: video.bytes });
   if (png) entries.push({ name: '路线总览.png', data: png });
   for (const team of teams) {
     entries.push({
       name: `各队方案/${team.dirName}.pb`,
-      data: new TextEncoder().encode(serializeSession([team.robot], o.fieldId, o.customFieldForSession)),
+      data: new TextEncoder().encode(serializeSession([team.robot], o.fieldId, o.customFieldForSession, sessionOpts)),
     });
     for (const entry of team.originalFiles) {
       // Byte-identical: the File's own bytes, never a re-serialization.
