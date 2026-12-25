@@ -9,7 +9,7 @@ import { extractWpilogTrajectory, inspectWpilog } from '@pathblender/core';
 import type { WpilogExtractionSelection, WpilogInspection } from '@pathblender/core';
 
 type Incoming =
-  | { type: 'inspect'; bytes: Uint8Array; fileName: string }
+  | { type: 'inspect'; bytes: Uint8Array; fileName: string; requestId: number }
   | { type: 'extract'; bytes: Uint8Array; inspection: WpilogInspection; selection: WpilogExtractionSelection };
 
 self.onmessage = (event: MessageEvent<Incoming>) => {
@@ -18,9 +18,9 @@ self.onmessage = (event: MessageEvent<Incoming>) => {
   if (message.type === 'inspect') {
     try {
       const inspection = inspectWpilog(message.bytes, message.fileName);
-      post({ type: 'inspection', inspection });
+      post({ type: 'inspection', inspection, requestId: message.requestId });
     } catch (error) {
-      post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+      post({ type: 'error', message: error instanceof Error ? error.message : String(error), requestId: message.requestId });
     }
     return;
   }
