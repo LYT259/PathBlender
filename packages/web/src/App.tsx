@@ -42,8 +42,13 @@ import {
   type FieldArtStyle,
   withSeasonGeometry,
 } from '@pathblender/core';
-import type { FieldPackage, RobotGeometry, RobotProfile, SessionTrajectory } from '@pathblender/core';
+import type { FieldPackage, RobotGeometry, RobotProfile, SessionCheckConditions, SessionCheckState, SessionTrajectory } from '@pathblender/core';
 import { filesFromDataTransfer, toIncoming, type IncomingFile } from './dropped-files';
+import {
+  createImportOriginalsStore,
+  type ImportBatchId,
+  type ImportOriginalsStore,
+} from './import-originals';
 import { WpilogImportDialog, type WpilogImportResult, type WpilogIncomingFile } from './wpilog/WpilogImportDialog';
 import { HootImportFlow } from './hoot/HootImportFlow';
 import { routeHootFiles } from './hoot/gate';
@@ -152,6 +157,19 @@ function rememberView3D(on: boolean) {
 
 // Native menus supplement the same visible workspace actions.
 const IS_DESKTOP = '__TAURI_INTERNALS__' in window || location.protocol === 'tauri:' || location.protocol === 'asset:';
+
+function bindBatchToSlots(
+  store: ImportOriginalsStore,
+  batchId: ImportBatchId,
+  additions: readonly SessionTrajectory[],
+): void {
+  store.bindBatchToImportResults(batchId, additions);
+  for (const robot of additions) {
+    store.bindRouteIdsToRobot(robot.trajectory.id, (robot.routeOptions ?? []).map((o) => o.id));
+    store.bindProfileIdsToRobot(robot.trajectory.id, (robot.profileOptions ?? []).map((p) => p.id));
+  }
+  store.discardUnassigned(batchId);
+}
 
 export function App() {
   return (
@@ -454,6 +472,15 @@ function AppBody() {
   // §6.5-①: the tolerance slider rescans pair windows at relative start
   // shifts ±2δ — worst-case execution timing, not just the paper plan.
   const [toleranceS, setToleranceS] = useState(0);
+  // Check-condition fallback state from the most recent .pb / autosave restore (#430).
+  const [checkRestoreState, setCheckRestoreState] = useState<SessionCheckState | null>(null);
+  const checkConditions = useMemo<SessionCheckConditions>(
+    () => ({
+      toleranceS,
+      fieldVariant: field?.aprilTagsAndyMark ? fieldVariant : 'welded',
+    }),
+    [toleranceS, fieldVariant, field?.aprilTagsAndyMark],
+  );
   // The canvas-bar overlay pair (trail tape + occupancy heatmap) defaults to
   // both ON, and each side toggles independently — both-on, both-off and
   // either mix are all valid (user request 2026-10-07).
@@ -479,11 +506,13 @@ function AppBody() {
   // A loose configuration picked before any loose import waits for the next loose import.
   const pendingProfilesRef = useRef<LibraryProfile[]>([]);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  // Every imported file, raw (relPath → File): the solution package's
-  // per-team 原始导入文件 sources. Bytes stay on disk until export reads them.
-  const importedFileStoreRef = useRef(new Map<string, File>());
-  // Applied settings.json per robot — also for the solution package.
-  const settingsFilesRef = useRef(new Map<string, File>());
+  // Strict per-robot original-file ownership store (#432/#437). Replaces the
+  // old global relPath/settings Maps so same-name files stay isolated per team
+  // and .pb-restored teams never borrow another team's in-memory originals.
+  const importOriginalsRef = useRef(createImportOriginalsStore());
+  const wpilogBatchIdRef = useRef<ImportBatchId | null>(null);
+  const hootBatchIdRef = useRef<ImportBatchId | null>(null);
+  const hootPendingWpilogRef = useRef(false);
   // Pending .wpilog logs awaiting the user's pose/interval selection. The
   // dialog owns the parse; confirmed routes re-enter the normal pipeline.
   const [wpilogQueue, setWpilogQueue] = useState<WpilogIncomingFile[] | null>(null);
@@ -493,7 +522,11 @@ function AppBody() {
   // Parsed-but-uncommitted folder import awaiting the per-team alliance
   // choice (red book #14): the dialog lists one row per team folder and the
   // commit applies each choice through the import layer.
-  const [teamAllianceQueue, setTeamAllianceQueue] = useState<{ routes: LibraryRoute[]; profiles: LibraryProfile[] } | null>(null);
+  const [teamAllianceQueue, setTeamAllianceQueue] = useState<{
+    routes: LibraryRoute[];
+    profiles: LibraryProfile[];
+    batchId: ImportBatchId;
+  } | null>(null);
   // BLE nearby-share dialog (2026-11): open from File ▸ Share nearby; the
   // dialog itself gates on the host (web shows a desktop-only notice).
   const [bleShareOpen, setBleShareOpen] = useState(false);
@@ -503,9 +536,9 @@ function AppBody() {
     setExampleLoading(false);
     const nextErrors: { fileName: string; message: string }[] = [];
     const incoming = toIncoming(files);
-    // Keep every incoming file raw — the solution package's per-team
-    // 原始导入文件 come from here (byte-identical to what was imported).
-    for (const { file, relPath } of incoming) importedFileStoreRef.current.set(relPath, file);
+    // A folder drop/pick is any import that carries paths below its root.
+    const fromFolder = opts?.fromFolder ?? incoming.some((f) => f.relPath.includes('/'));
+    const store = importOriginalsRef.current;
     // CTRE .hoot logs stop at the gate — never at the text parsers. Browsers
     // get the explicit desktop/Phoenix-Tuner notice; desktop queues
     // probe-convertible files for the Task 8 converter flow.
@@ -514,6 +547,8 @@ function AppBody() {
       nextErrors.push({ fileName: error.relPath, message: tr(error.key, 'vars' in error ? error.vars : undefined) });
     }
     if (routedHoot.desktopQueue.length > 0) {
+      if (hootBatchIdRef.current) store.addToBatch(hootBatchIdRef.current, routedHoot.desktopQueue);
+      else hootBatchIdRef.current = store.createBatch('hoot', routedHoot.desktopQueue);
       setHootQueue((prev) => [...(prev ?? []), ...routedHoot.desktopQueue]);
     }
     // Binary .wpilog logs detour into the selection dialog: the container
@@ -522,11 +557,18 @@ function AppBody() {
     const wpilogFiles = incoming.filter(({ file }) => isWpilogFileName(file.name));
     const textIncoming = incoming.filter(({ file }) => !isWpilogFileName(file.name) && !isHootFileName(file.name));
     if (wpilogFiles.length > 0) {
+      if (wpilogBatchIdRef.current) store.addToBatch(wpilogBatchIdRef.current, wpilogFiles);
+      else wpilogBatchIdRef.current = store.createBatch('wpilog', wpilogFiles);
       setWpilogQueue((prev) => [...(prev ?? []), ...wpilogFiles.map(({ file, relPath }) => ({ file, relPath }))]);
     }
     const incomingList = textIncoming;
-    // A folder drop/pick is any import that carries paths below its root.
-    const fromFolder = opts?.fromFolder ?? incoming.some((f) => f.relPath.includes('/'));
+    const batchId = store.createBatch(fromFolder ? 'folder' : 'files');
+    const batchEntryIds = store.addToBatch(batchId, incomingList);
+    const entryIdByFile = new Map<File, string>();
+    incomingList.forEach((item, i) => {
+      const eid = batchEntryIds[i];
+      if (eid && !entryIdByFile.has(item.file)) entryIdByFile.set(item.file, eid);
+    });
     const knownRouteExt = /\.(traj|ghostauto|path|auto|chor|wpilog)$/i;
     const batch = new Map<string, string>(fromFolder ? [] : pathTextsRef.current);
     for (const { file, relPath } of incomingList) {
@@ -547,9 +589,25 @@ function AppBody() {
           const ui = readSessionUi(text);
           pathTextsRef.current.clear();
           pendingProfilesRef.current = [];
-          importedFileStoreRef.current.clear();
-          settingsFilesRef.current.clear();
-          setScene({ ...restoreSessionAlliance({ ...restored, robots: withTeamPlaceholders(withColorblindPalette(restored.robots, colorblindRef.current)) }), fieldId: restored.fieldId, customField: restored.field, customImageUrl: undefined });
+          store.clear();
+          wpilogBatchIdRef.current = null;
+          hootBatchIdRef.current = null;
+          hootPendingWpilogRef.current = false;
+          setWpilogQueue(null);
+          setHootQueue(null);
+          setTeamAllianceQueue(null);
+          setScene({
+            ...restoreSessionAlliance({
+              ...restored,
+              robots: withTeamPlaceholders(withColorblindPalette(restored.robots, colorblindRef.current)),
+            }),
+            fieldId: restored.fieldId,
+            fieldVariant: restored.checks.fieldVariant,
+            customField: restored.field,
+            customImageUrl: undefined,
+          });
+          setToleranceS(restored.checks.toleranceS);
+          setCheckRestoreState(restored.checks.issues.length > 0 ? restored.checks : null);
           const ids = new Set(restored.robots.map((r) => r.trajectory.id));
           setSelectedId(
             ui?.selectedId && ids.has(ui.selectedId)
@@ -574,7 +632,10 @@ function AppBody() {
         // Not JSON — let the route parsers raise their (identical) error.
       }
       if (profile) {
-        addedProfiles.push({ id: crypto.randomUUID(), relPath, profile });
+        const profileId = crypto.randomUUID();
+        addedProfiles.push({ id: profileId, relPath, profile });
+        const profEntryId = entryIdByFile.get(file);
+        if (profEntryId) store.tagEntries([{ entryId: profEntryId, profileId }]);
         continue;
       }
       try {
@@ -584,7 +645,10 @@ function AppBody() {
           const matches = [...batch].filter(([path]) => path.split('/')[0] === root && path.split('/').at(-1) === `${name}.path`);
           return matches.length === 1 ? matches[0]![1] : undefined;
         });
-        addedRoutes.push({ id: crypto.randomUUID(), relPath, trajectory: traj });
+        const routeId = crypto.randomUUID();
+        addedRoutes.push({ id: routeId, relPath, trajectory: traj });
+        const routeEntryId = entryIdByFile.get(file);
+        if (routeEntryId) store.tagEntries([{ entryId: routeEntryId, routeId }]);
       } catch (e) {
         // Folder imports tolerate bystanders (jars, images, dotfiles);
         // anything claiming a known route extension still reports honestly.
@@ -618,13 +682,17 @@ function AppBody() {
     // nothing commits until the user confirms each team's side. Cancel
     // drops the whole batch; the defaults reproduce today's import exactly.
     if (addedRoutes.length > 0 && fromFolder) {
-      setTeamAllianceQueue({ routes: addedRoutes, profiles: addedProfiles });
+      setTeamAllianceQueue((prev) => {
+        if (prev) store.releaseBatch(prev.batchId);
+        return { routes: addedRoutes, profiles: addedProfiles, batchId };
+      });
       setErrors(nextErrors);
       return;
     }
     if (addedRoutes.length > 0) {
       const profiles = [...pendingProfilesRef.current, ...addedProfiles];
       const additions = robotsFromImport(addedRoutes, profiles, false, sourceRobots.length);
+      bindBatchToSlots(store, batchId, additions);
       pendingProfilesRef.current = [];
       setRobots((prev) => withTeamPlaceholders(withColorblindPalette([...prev, ...additions], colorblindRef.current)));
       setSelectedId(additions[0]!.trajectory.id);
@@ -632,6 +700,8 @@ function AppBody() {
       flash(tr('library.imported', { n: addedRoutes.length, m: addedProfiles.length }));
     } else if (!fromFolder && addedProfiles.length > 0 && sourceRobots.length > 0) {
       const targetId = selectedId ?? sourceRobots[0]!.trajectory.id;
+      store.bindProfileIdsToRobot(targetId, addedProfiles.map((p) => p.id));
+      store.discardUnassigned(batchId);
       setRobots((prev) => prev.map((robot) => robot.trajectory.id === targetId
         ? { ...robot, profileOptions: [...(robot.profileOptions ?? []), ...addedProfiles] }
         : robot));
@@ -641,8 +711,11 @@ function AppBody() {
     } else if (!fromFolder && addedProfiles.length > 0) {
       pendingProfilesRef.current.push(...addedProfiles);
       flash(tr('library.imported', { n: 0, m: addedProfiles.length }));
-    } else if (fromFolder && !addedRoutes.length && !nextErrors.length && incomingList.length > 0 && wpilogFiles.length === 0) {
-      nextErrors.push({ fileName: incomingList[0]?.relPath.split('/')[0] ?? '', message: tr('import.folderNoRoutes') });
+    } else {
+      store.discardUnassigned(batchId);
+      if (fromFolder && !addedRoutes.length && !nextErrors.length && incomingList.length > 0 && wpilogFiles.length === 0) {
+        nextErrors.push({ fileName: incomingList[0]?.relPath.split('/')[0] ?? '', message: tr('import.folderNoRoutes') });
+      }
     }
     setErrors(nextErrors);
   }, [tr, flash, sourceRobots.length, selectedId, setRobots, setScene, setT, playback.setPlaying]);
@@ -654,6 +727,9 @@ function AppBody() {
    */
   const finishWpilogImport = useCallback((result: WpilogImportResult) => {
     setWpilogQueue(null);
+    const store = importOriginalsRef.current;
+    const wpBatch = wpilogBatchIdRef.current;
+    const hBatch = hootBatchIdRef.current;
     const addedRoutes: LibraryRoute[] = result.routes.map((route) => ({
       id: crypto.randomUUID(),
       relPath: route.relPath,
@@ -666,11 +742,20 @@ function AppBody() {
     if (addedRoutes.length > 0) {
       const fromFolder = addedRoutes.some((route) => route.relPath.includes('/'));
       const additions = robotsFromImport(addedRoutes, [], fromFolder, sourceRobots.length);
+      const ids = [wpBatch, hBatch].filter((x): x is ImportBatchId => x !== null);
+      store.bindBatchToImportResults(ids, additions);
+      for (const robot of additions) {
+        store.bindRouteIdsToRobot(robot.trajectory.id, (robot.routeOptions ?? []).map((o) => o.id));
+      }
       setRobots((prev) => withTeamPlaceholders(withColorblindPalette([...prev, ...additions], colorblindRef.current)));
       setSelectedId(additions[0]!.trajectory.id);
       setInspectorMode('checks');
       flash(tr('library.imported', { n: addedRoutes.length, m: 0 }));
     }
+    for (const id of [wpBatch, hBatch]) if (id) store.discardUnassigned(id);
+    wpilogBatchIdRef.current = null;
+    hootBatchIdRef.current = null;
+    hootPendingWpilogRef.current = false;
     setErrors((prev) => [...prev, ...failures]);
   }, [tr, flash, sourceRobots.length, setRobots]);
 
@@ -678,19 +763,26 @@ function AppBody() {
    * Converted .hoot products join the pending WPILOG selection queue exactly
    * like hand-picked .wpilog files (from here on, one code path); conversion
    * failures report through the import banner. Cancel is a quiet exit — no
-   * error entry, nothing queued. The raw .hoot bytes already sit in the
-   * original-file store from the moment they were imported.
+   * error entry, nothing queued. Linking the converted .wpilog relPaths to
+   * the raw .hoot batch ensures the original .hoot bytes ride into the
+   * exported solution package (#437).
    */
   const finishHootImport = useCallback((outcome: {
     converted: Array<{ relPath: string; file: File }>;
     failures: Array<{ relPath: string; message: string }>;
   }) => {
     setHootQueue(null);
+    const store = importOriginalsRef.current;
     if (outcome.converted.length > 0) {
+      if (hootBatchIdRef.current) store.addHootConversions(hootBatchIdRef.current, outcome.converted);
+      hootPendingWpilogRef.current = true;
       setWpilogQueue((prev) => [
         ...(prev ?? []),
         ...outcome.converted.map(({ file, relPath }) => ({ file, relPath })),
       ]);
+    } else if (outcome.failures.length > 0 && !hootPendingWpilogRef.current) {
+      if (hootBatchIdRef.current) store.releaseBatch(hootBatchIdRef.current);
+      hootBatchIdRef.current = null;
     }
     if (outcome.failures.length > 0) {
       setErrors((prev) => [
@@ -714,6 +806,7 @@ function AppBody() {
     const rootOf = (route: LibraryRoute) => (route.relPath.includes('/') ? route.relPath.split('/')[0]! : route.id);
     const additions = robotsFromImport(queue.routes, queue.profiles, true, sourceRobots.length)
       .map((robot) => setTeamAlliance(robot, choices[rootOf(robot.routeOptions![0]!)] ?? 'blue', field));
+    bindBatchToSlots(importOriginalsRef.current, queue.batchId, additions);
     setRobots((prev) => withTeamPlaceholders(withColorblindPalette([...prev, ...additions], colorblindRef.current)));
     setSelectedId(additions[0]!.trajectory.id);
     setInspectorMode('checks');
@@ -796,7 +889,7 @@ function AppBody() {
     setRobots((prev) => prev.map((robot) => (
       robot.trajectory.id === robotId ? applyUploadedProfile(robot, profile, file.name) : robot
     )));
-    settingsFilesRef.current.set(robotId, file);
+    importOriginalsRef.current.setRobotSettings(robotId, file);
     flash(tr('robots.settingsApplied', { name: profile.name }));
   }, [flash, tr, setRobots]);
 
@@ -954,8 +1047,15 @@ function AppBody() {
         composerOpen: prev.composerOpen && robots.length > 0,
       };
     });
+    importOriginalsRef.current.releaseRobot(id);
     setSelectedId((current) => (current === id ? null : current));
   }, [change]);
+
+  // Keep bound originals pruned to currently live slots across undo/redo/remove.
+  const robotMembershipKey = robots.map((r) => r.trajectory.id).join('\n');
+  useEffect(() => {
+    importOriginalsRef.current.pruneRobots(robotMembershipKey ? robotMembershipKey.split('\n') : []);
+  }, [robotMembershipKey]);
 
   const saveSession = useCallback(() => {
     // The hosted website is a viewer: it must not write session files. Dropping
@@ -964,7 +1064,7 @@ function AppBody() {
     // button anywhere. Gated at the function so no caller can reintroduce it.
     if (VIEWER_ONLY) return;
     const file = JSON.parse(
-      serializeSession(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined),
+      serializeSession(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, { checkConditions }),
     ) as Record<string, unknown>;
     file.ui = { selectedId, t, playbackRange };
     void saveText(
@@ -977,7 +1077,7 @@ function AppBody() {
       SESSION_EXT.slice(1),
       JSON.stringify(file, null, 2),
     );
-  }, [robots, fieldId, field, selectedId, t, playbackRange]);
+  }, [robots, fieldId, field, checkConditions, selectedId, t, playbackRange]);
 
   // ⌘Z / Ctrl+Z undo, Shift = redo (restored 2026-10-04). Ignored while an
   // input, select, textarea or modal owns focus, so typing stays untouched.
@@ -1088,7 +1188,22 @@ function AppBody() {
     if (!restored) return;
     restoreReporting.current = true;
     const apply = (robots: typeof restored.robots) => {
-      setScene({ ...restoreSessionAlliance({ ...restored, robots: withTeamPlaceholders(withColorblindPalette(robots, colorblindRef.current)) }), fieldId: restored.fieldId, customField: restored.field, customImageUrl: undefined });
+      importOriginalsRef.current.clear();
+      wpilogBatchIdRef.current = null;
+      hootBatchIdRef.current = null;
+      hootPendingWpilogRef.current = false;
+      setScene({
+        ...restoreSessionAlliance({
+          ...restored,
+          robots: withTeamPlaceholders(withColorblindPalette(robots, colorblindRef.current)),
+        }),
+        fieldId: restored.fieldId,
+        fieldVariant: restored.checks.fieldVariant,
+        customField: restored.field,
+        customImageUrl: undefined,
+      });
+      setToleranceS(restored.checks.toleranceS);
+      setCheckRestoreState(restored.checks.issues.length > 0 ? restored.checks : null);
       // Reopen exactly where the user left (2026-10-04): saved selection
       // (validated — a refreshed example robot may have carried the old id
       // away), playback range, and the playhead. The playhead goes through
@@ -1134,25 +1249,33 @@ function AppBody() {
 
   // Persist completed scene operations even while the playback clock runs.
   // Skip the initial empty render so the mount-time restore owns that pass.
-  const lastSavedScene = useRef({ robots, fieldId, field, selectedId, playbackRange });
+  const lastSavedScene = useRef({ robots, fieldId, field, fieldVariant, toleranceS, selectedId, playbackRange });
   const latestSessionUi = useRef({ selectedId, t, playbackRange });
   latestSessionUi.current = { selectedId, t, playbackRange };
   useEffect(() => {
     const previous = lastSavedScene.current;
-    if (previous.robots === robots && previous.fieldId === fieldId && previous.field === field && previous.selectedId === selectedId && previous.playbackRange === playbackRange) return;
-    lastSavedScene.current = { robots, fieldId, field, selectedId, playbackRange };
+    if (
+      previous.robots === robots &&
+      previous.fieldId === fieldId &&
+      previous.field === field &&
+      previous.fieldVariant === fieldVariant &&
+      previous.toleranceS === toleranceS &&
+      previous.selectedId === selectedId &&
+      previous.playbackRange === playbackRange
+    ) return;
+    lastSavedScene.current = { robots, fieldId, field, fieldVariant, toleranceS, selectedId, playbackRange };
     if (restoreReporting.current) {
       // Restore pass: report the save outcome only. A failed restore-time
       // save is still dirty (the data is not on disk); a healthy one stays
       // clean — transiently reporting dirty would block updates on every
       // relaunch of a non-empty session.
       restoreReporting.current = false;
-      sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, latestSessionUi.current));
+      sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, latestSessionUi.current, checkConditions));
       return;
     }
     sessionGuard.current?.edit();
-    sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, latestSessionUi.current));
-  }, [robots, fieldId, field, selectedId, playbackRange]);
+    sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, latestSessionUi.current, checkConditions));
+  }, [robots, fieldId, field, fieldVariant, toleranceS, checkConditions, selectedId, playbackRange]);
 
   // Keep the autosave current (debounced; removing the last robot clears
   // the slot so the next launch opens on the welcome page again). The ui
@@ -1164,12 +1287,12 @@ function AppBody() {
         // Playhead-only saves are accepted-stale by design: never edit()
         // here — the debounce resets every frame during playback, so
         // marking it dirty would block updates for an entire playback.
-        sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, { selectedId, t, playbackRange }));
+        sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, { selectedId, t, playbackRange }, checkConditions));
       },
       600,
     );
     return () => clearTimeout(id);
-  }, [robots, fieldId, field, selectedId, t, playbackRange]);
+  }, [robots, fieldId, field, fieldVariant, toleranceS, checkConditions, selectedId, t, playbackRange]);
 
   // The debounce never fires between the last edit and an abrupt close, so
   // unload flushes synchronously. Desktop measures differently: WKWebView
@@ -1180,7 +1303,7 @@ function AppBody() {
   // and delay are on disk the moment they change. Only the playhead can be up
   // to one debounce window stale, and there is no desktop hook to close it.
   const autosaveFlush = useRef<() => void>(() => {});
-  autosaveFlush.current = () => sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, { selectedId, t, playbackRange }));
+  autosaveFlush.current = () => sessionGuard.current?.autosaveDone(saveAutosave(robots, fieldId, fieldId === CUSTOM_FIELD_ID ? field : undefined, { selectedId, t, playbackRange }, checkConditions));
   useEffect(() => {
     const flush = () => autosaveFlush.current();
     window.addEventListener('beforeunload', flush);
@@ -1242,8 +1365,11 @@ function AppBody() {
     setRobots([]);
     pathTextsRef.current.clear();
     pendingProfilesRef.current = [];
-    importedFileStoreRef.current.clear();
-    settingsFilesRef.current.clear();
+    importOriginalsRef.current.clear();
+    wpilogBatchIdRef.current = null;
+    hootBatchIdRef.current = null;
+    hootPendingWpilogRef.current = false;
+    setCheckRestoreState(null);
     setErrors([]);
     setT(0);
     playback.setPlaying(false);
@@ -1347,8 +1473,11 @@ function AppBody() {
         customField: undefined,
         customImageUrl: undefined,
       });
-      importedFileStoreRef.current.clear();
-      settingsFilesRef.current.clear();
+      importOriginalsRef.current.clear();
+      wpilogBatchIdRef.current = null;
+      hootBatchIdRef.current = null;
+      hootPendingWpilogRef.current = false;
+      setCheckRestoreState(null);
       setSelectedId(example.robots[0]?.trajectory.id ?? null);
       setInspectorMode('checks');
       setView3D(false);
@@ -1371,8 +1500,11 @@ function AppBody() {
     setScene({ robots: practice, alliance: 'blue', fieldId: CUSTOM_FIELD_ID,
       customField: PRACTICE_FIELD, customImageUrl: undefined, fieldStyle: 'schematic',
       drafts: {}, composerOpen: false });
-    importedFileStoreRef.current.clear();
-    settingsFilesRef.current.clear();
+    importOriginalsRef.current.clear();
+    wpilogBatchIdRef.current = null;
+    hootBatchIdRef.current = null;
+    hootPendingWpilogRef.current = false;
+    setCheckRestoreState(null);
     pathTextsRef.current.clear();
     pendingProfilesRef.current = [];
     setSelectedId(practice[0]!.trajectory.id);
@@ -1387,6 +1519,11 @@ function AppBody() {
     setScene({ robots: [], fieldId: initialFieldPref.id, fieldVariant: initialFieldPref.variant,
       fieldStyle: initialFieldPref.style, customField: undefined, customImageUrl: undefined,
       drafts: {}, composerOpen: false });
+    importOriginalsRef.current.clear();
+    wpilogBatchIdRef.current = null;
+    hootBatchIdRef.current = null;
+    hootPendingWpilogRef.current = false;
+    setCheckRestoreState(null);
     setSelectedId(null);
     setT(0);
   };
@@ -1402,8 +1539,11 @@ function AppBody() {
     playback.setPlaying(false);
     setT(0);
     setComposerOpen(false);
-    importedFileStoreRef.current.clear();
-    settingsFilesRef.current.clear();
+    importOriginalsRef.current.clear();
+    wpilogBatchIdRef.current = null;
+    hootBatchIdRef.current = null;
+    hootPendingWpilogRef.current = false;
+    setCheckRestoreState(null);
   };
   // Landing side of the loader's reload fallback: the reloaded page re-opens
   // the example by itself, unless an autosaved session is already taking over
@@ -1459,8 +1599,8 @@ function AppBody() {
           fieldId,
           customFieldForSession: fieldId === CUSTOM_FIELD_ID ? field : undefined,
           fieldImageUrl,
-          rawFiles: importedFileStoreRef.current,
-          settingsFiles: settingsFilesRef.current,
+          originalStore: importOriginalsRef.current,
+          checkConditions,
           conflicts,
           bounds,
           obstacleHits,
@@ -1483,7 +1623,7 @@ function AppBody() {
         setExportingPackage(false);
       }
     })();
-  }, [exportingPackage, robots, visible, field, fieldId, fieldImageUrl, conflicts, bounds, obstacleHits, flash, tr]);
+  }, [exportingPackage, robots, visible, field, fieldId, fieldImageUrl, checkConditions, conflicts, bounds, obstacleHits, flash, tr, lang]);
 
   // Native menu undo/redo: the ⌘Z accelerator is claimed by the menu, so the
   // old keydown path never fires on desktop. Inside a text field the session
@@ -1814,14 +1954,14 @@ function AppBody() {
               </>}
             </div>
             {hasRobots && <div className="workspace-status"><span>{tr('workspace.imported', { n: robots.length })}</span>{/* A pure indicator, not a control — no ring, no click (user 2026-10-07). */}
-              <span className={`status-check${issueCount ? ' status-warning' : ''}`} role="status"><Icon name={issueCount ? 'warning' : 'check'} size={14} />{issueCount ? tr('checks.issues', { n: issueCount }) : tr(robots.length < 2 ? 'checks.singleTitle' : 'checks.clearTitle')}</span></div>}
+              <span className={`status-check${issueCount ? ' status-warning' : ''}`} role="status"><Icon name={issueCount ? 'warning' : visible.length >= 2 ? 'check' : 'path'} size={14} />{issueCount ? tr('checks.issues', { n: issueCount }) : tr(robots.length === 1 && visible.length === 1 ? 'checks.singleTitle' : visible.length < 2 ? 'checks.pairNeedsTwoTitle' : 'checks.clearTitle')}</span></div>}
           </section>
           <aside className="workspace-inspector" hidden={!rightOpen}>
             <div className="inspector-header"><div className="seg inspector-tabs" role="group" aria-label={tr('workspace.panels')}>
               <button className={inspectorMode === 'checks' ? 'on' : ''} aria-pressed={inspectorMode === 'checks'} onClick={() => setInspectorMode('checks')}>{tr('workspace.checks')}{issueCount > 0 && <span className="tab-count">{issueCount}</span>}</button>
               <button className={inspectorMode === 'robot' ? 'on' : ''} aria-pressed={inspectorMode === 'robot'} onClick={() => setInspectorMode('robot')}>{tr('workspace.details')}</button>
             </div></div>
-            {inspectorMode === 'checks' && <ConflictPanel robots={robots} conflicts={conflicts} bounds={bounds} obstacleHits={obstacleHits} obstacleDefs={obstacleDefs} onJump={jumpToIssue} toleranceS={toleranceS} onToleranceChange={setToleranceS} guide={issueCount > 0 && showCheckTip && <UsageTip text={tr('onboarding.check')} onDismiss={dismissCheckTip} />} />}
+            {inspectorMode === 'checks' && <ConflictPanel robots={robots} conflicts={conflicts} bounds={bounds} obstacleHits={obstacleHits} obstacleDefs={obstacleDefs} onJump={jumpToIssue} toleranceS={toleranceS} onToleranceChange={setToleranceS} checkRestoreState={checkRestoreState} onDismissCheckRestore={() => setCheckRestoreState(null)} guide={issueCount > 0 && showCheckTip && <UsageTip text={tr('onboarding.check')} onDismiss={dismissCheckTip} />} />}
             {inspectorMode === 'robot' && <div className="inspector-scroll"><RobotInspector robot={selectedRobot ? withSeasonGeometry(selectedRobot, field.year) : undefined} libraryProfiles={selectedRobot?.profileOptions ?? []} onApplyProfile={applyProfile} /></div>}
           </aside>
         </main>
@@ -1848,7 +1988,10 @@ function AppBody() {
             route.relPath.includes('/') ? route.relPath.split('/')[0]! : route.id,
           ))].map((key) => ({ key, label: key }))}
           onApply={commitTeamAllianceImport}
-          onCancel={() => setTeamAllianceQueue(null)}
+          onCancel={() => {
+            importOriginalsRef.current.releaseBatch(teamAllianceQueue.batchId);
+            setTeamAllianceQueue(null);
+          }}
         />
       )}
       {wpilogQueue && wpilogQueue.length > 0 && (
@@ -1856,7 +1999,15 @@ function AppBody() {
           files={wpilogQueue}
           field={field}
           onDone={finishWpilogImport}
-          onCancel={() => setWpilogQueue(null)}
+          onCancel={() => {
+            const store = importOriginalsRef.current;
+            if (wpilogBatchIdRef.current) store.releaseBatch(wpilogBatchIdRef.current);
+            if (hootBatchIdRef.current) store.releaseBatch(hootBatchIdRef.current);
+            wpilogBatchIdRef.current = null;
+            hootBatchIdRef.current = null;
+            hootPendingWpilogRef.current = false;
+            setWpilogQueue(null);
+          }}
         />
       )}
       {hootQueue && hootQueue.length > 0 && (
@@ -1864,7 +2015,13 @@ function AppBody() {
           files={hootQueue}
           onConverted={(converted) => finishHootImport({ converted, failures: [] })}
           onFailures={(failures) => finishHootImport({ converted: [], failures })}
-          onCancel={() => setHootQueue(null)}
+          onCancel={() => {
+            if (!hootPendingWpilogRef.current && hootBatchIdRef.current) {
+              importOriginalsRef.current.releaseBatch(hootBatchIdRef.current);
+              hootBatchIdRef.current = null;
+            }
+            setHootQueue(null);
+          }}
         />
       )}
       {bleShareOpen && <ShareDialog onClose={() => { setBleShareOpen(false); if (IS_DESKTOP) void bleCancel().catch(() => undefined); }} onReceived={(files) => { setBleShareOpen(false); void importFiles(files.map(({ name, data }) => new File([new Uint8Array(data)], name))); }} />}

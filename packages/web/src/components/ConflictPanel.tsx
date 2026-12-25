@@ -1,6 +1,14 @@
 import { robotIdentity } from '../robot-identity';
 import type { ReactNode } from 'react';
-import type { CollisionInterval, FieldObstacle, ObstacleCollisionInterval, OutOfBoundsInterval, SessionTrajectory } from '@pathblender/core';
+import {
+  hasEmptyArrangement,
+  type CollisionInterval,
+  type FieldObstacle,
+  type ObstacleCollisionInterval,
+  type OutOfBoundsInterval,
+  type SessionCheckState,
+  type SessionTrajectory,
+} from '@pathblender/core';
 import { useI18n } from '../i18n';
 import { formatLength, useLengthUnit } from '../length-units';
 import { Icon } from './Icon';
@@ -18,9 +26,24 @@ interface Props {
   /** ±δ start-execution window for the worst-case rescan (§6.5-①). */
   toleranceS?: number;
   onToleranceChange?: (delta: number) => void;
+  /** Restored check-condition fallback metadata from opening .pb / autosave (#430). */
+  checkRestoreState?: SessionCheckState | null;
+  onDismissCheckRestore?: () => void;
 }
 
-export function ConflictPanel({ robots, conflicts, bounds, obstacleHits = [], obstacleDefs = [], onJump, guide, toleranceS = 0, onToleranceChange }: Props) {
+export function ConflictPanel({
+  robots,
+  conflicts,
+  bounds,
+  obstacleHits = [],
+  obstacleDefs = [],
+  onJump,
+  guide,
+  toleranceS = 0,
+  onToleranceChange,
+  checkRestoreState,
+  onDismissCheckRestore,
+}: Props) {
   const { t, n, lang } = useI18n();
   const [unit] = useLengthUnit();
   const nameOf = (id: string) => {
@@ -28,20 +51,72 @@ export function ConflictPanel({ robots, conflicts, bounds, obstacleHits = [], ob
     return robot ? robotIdentity(robot.trajectory) : '?';
   };
   const issues = conflicts.length + bounds.length + obstacleHits.length;
+  const checked = robots.filter((r) => r.visible && !hasEmptyArrangement(r)).length;
   const hidden = robots.filter((r) => !r.visible).length;
+  const isSingle = robots.length === 1 && checked === 1;
+  const needsTwoVisible = robots.length > 0 && checked < 2 && !isSingle;
+  const canBeClear = checked >= 2 && !issues;
   const estimated = robots.some((r) => r.trajectory.geometrySource === 'default');
   // Relation badges only once the session actually uses per-team alliances —
   // legacy single-alliance sessions see exactly the panel they saw before.
   const usesTeamAlliances = robots.some((r) => r.teamAlliance !== undefined);
   const toleranceLabel = t('checks.tolerance', { delta: n(toleranceS, 1) });
-  const title = !robots.length ? 'checks.emptyTitle' : issues ? 'checks.issues' : robots.length < 2 ? 'checks.singleTitle' : 'checks.clearTitle';
+  const title = !robots.length
+    ? 'checks.emptyTitle'
+    : issues
+      ? 'checks.issues'
+      : isSingle
+        ? 'checks.singleTitle'
+        : checked < 2
+          ? 'checks.pairNeedsTwoTitle'
+          : 'checks.clearTitle';
+  const restoreNotice = checkRestoreState && checkRestoreState.issues.length > 0
+    ? (checkRestoreState.issues.length === 1 && checkRestoreState.issues[0] === 'checks-missing'
+      ? {
+          kind: 'legacy' as const,
+          text: t('checks.restoreLegacy', { delta: n(checkRestoreState.toleranceS, 1) }),
+        }
+      : {
+          kind: 'fallback' as const,
+          text: t('checks.restoreFallback', {
+            delta: n(checkRestoreState.toleranceS, 1),
+            variant: checkRestoreState.fieldVariant === 'andymark' ? 'AndyMark' : 'Welded',
+          }),
+        })
+    : null;
+
   return <section className="conflict-panel" aria-label={t('conflicts.title')}>
-    <div className={`check-summary ${issues ? 'has-issues' : robots.length > 1 ? 'is-clear' : ''}`}>
-      <div className="check-summary-icon"><Icon name={issues ? 'warning' : robots.length > 1 ? 'check' : 'path'} size={24} /></div>
+    <div className={`check-summary ${issues ? 'has-issues' : canBeClear ? 'is-clear' : ''}`}>
+      <div className="check-summary-icon"><Icon name={issues ? 'warning' : canBeClear ? 'check' : 'path'} size={24} /></div>
       <h2>{t(title, { n: issues })}</h2>
-      {!issues && robots.length === 1 && <p>{t('checks.singleBody')}</p>}
-      {hidden > 0 && <small>{t('checks.hidden', { n: hidden })}</small>}
+      {!issues && isSingle && <p>{t('checks.singleBody')}</p>}
+      {needsTwoVisible && <p>{t('checks.pairNeedsTwoBody')}</p>}
+      {hidden > 0 && <small>{t('checks.hidden', { checked, hidden })}</small>}
+      {hidden === 0 && (checked >= 2 || (robots.length > 0 && checked < robots.length)) && (
+        <small>{t('checks.checkedCount', { n: checked })}</small>
+      )}
     </div>
+    {restoreNotice && (
+      <div
+        className={`check-data-note check-restore-note is-${restoreNotice.kind}`}
+        role="status"
+        data-check-restore={restoreNotice.kind}
+      >
+        <Icon name="warning" size={15} />
+        <span className="check-restore-text">{restoreNotice.text}</span>
+        {onDismissCheckRestore && (
+          <button
+            type="button"
+            className="check-restore-dismiss"
+            onClick={onDismissCheckRestore}
+            aria-label={t('import.dismiss')}
+            title={t('import.dismiss')}
+          >
+            ×
+          </button>
+        )}
+      </div>
+    )}
     {guide}
     {estimated && <p className="check-data-note"><Icon name="warning" size={15} />{t('checks.estimated')}</p>}
     {!!robots.length && <h3 className="check-section-heading">{t('conflicts.title')}<span className={`conflict-count ${conflicts.length ? 'bad' : ''}`}>{conflicts.length}</span></h3>}

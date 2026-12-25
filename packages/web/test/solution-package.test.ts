@@ -13,6 +13,7 @@ import {
   recordVideoWithProbe,
   teamArtifacts,
 } from '../src/solution-package';
+import { createImportOriginalsStore } from '../src/import-originals';
 import { readZipDirectory, inflateEntry } from '../src/zip';
 
 const SAMPLE = 30; // samples per second of trajectory
@@ -309,5 +310,48 @@ describe('buildSolutionPackage', () => {
     const dir = readZipDirectory(result.zip);
     const readme = new TextDecoder().decode(await inflateEntry(dir[0]!));
     expect(readme).toContain('Field 场地: Rebuilt 2026'); // raw o.field.name + year
+  });
+
+  it('uses originalStore strictly for per-team originals and embeds checkConditions in both full and per-team .pb entries', async () => {
+    const o = baseOptions();
+    const teamA = o.robots[0]!;
+    const teamB = o.robots[1]!;
+    const bytesA = new TextEncoder().encode('team-A-Center-bytes');
+    const bytesB = new TextEncoder().encode('team-B-Center-bytes-longer');
+    const fileA = new File([bytesA], 'Center.ghostauto');
+    const fileB = new File([bytesB], 'Center.ghostauto');
+    const store = createImportOriginalsStore();
+    store.bindFilesToRobot(teamA.trajectory.id, [{ file: fileA, relPath: 'Center.ghostauto' }]);
+    // Intentionally leave teamB unbound in store (simulating a .pb-restored team)
+    // while giving rawFiles a conflicting relPath entry to verify originalStore never falls back to rawFiles.
+    const conflictingRaw = new Map([['blue/runB.ghostauto', fileB]]);
+    const artifacts = teamArtifacts(o.robots, conflictingRaw, new Map(), store);
+    expect(artifacts[0]!.originalFiles.map((f) => f.relPath)).toEqual(['Center.ghostauto']);
+    expect(artifacts[1]!.originalFiles).toEqual([]);
+
+    store.bindFilesToRobot(teamB.trajectory.id, [{ file: fileB, relPath: 'Center.ghostauto' }]);
+    const result = await buildSolutionPackage({
+      ...o,
+      rawFiles: new Map(),
+      settingsFiles: new Map(),
+      originalStore: store,
+      checkConditions: { toleranceS: 0.5, fieldVariant: 'andymark' },
+      capture: { ...o.capture },
+    });
+    const dir = readZipDirectory(result.zip);
+
+    const fullPb = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '完整方案.pb')!)));
+    expect(fullPb.checks).toEqual({ toleranceS: 0.5, fieldVariant: 'andymark', issues: [] });
+    const pbA = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '各队方案/8814.pb')!)));
+    const pbB = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '各队方案/11019.pb')!)));
+    expect(pbA.checks).toEqual({ toleranceS: 0.5, fieldVariant: 'andymark', issues: [] });
+    expect(pbB.checks).toEqual({ toleranceS: 0.5, fieldVariant: 'andymark', issues: [] });
+
+    const origA = dir.find((e) => e.name === '原始导入文件/8814/Center.ghostauto')!;
+    const origB = dir.find((e) => e.name === '原始导入文件/11019/Center.ghostauto')!;
+    expect(origA).toBeDefined();
+    expect(origB).toBeDefined();
+    expect(Array.from(await inflateEntry(origA))).toEqual(Array.from(bytesA));
+    expect(Array.from(await inflateEntry(origB))).toEqual(Array.from(bytesB));
   });
 });
