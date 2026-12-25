@@ -76,6 +76,8 @@ body.desktop.desktop-macos .workspace-toolbar { padding-left: 100px; }
 .app-body.workspace-body.with-paths { grid-template-columns: 260px minmax(0, 1fr); }
 .app-body.workspace-body.with-inspector { grid-template-columns: minmax(0, 1fr) 292px; }
 .app-body.workspace-body.with-paths.with-inspector { grid-template-columns: 260px minmax(0, 1fr) 292px; }
+.app-body.workspace-body.with-inspector.is-compare { grid-template-columns: minmax(0, 1fr) minmax(360px, 448px); }
+.app-body.workspace-body.with-paths.with-inspector.is-compare { grid-template-columns: 260px minmax(0, 1fr) minmax(360px, 448px); }
 .app-col > .app-footer { flex: 0 0 auto; min-width: 0; }
 .workspace-stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas-bg); }
 .workspace-stage .canvas-slot { min-height: 140px; }
@@ -145,6 +147,8 @@ body.desktop.desktop-macos .workspace-toolbar { padding-left: 100px; }
   .app-body.workspace-body.with-paths { grid-template-columns: 260px minmax(0, 1fr); }
   .app-body.workspace-body.with-paths.with-inspector { grid-template-columns: 260px minmax(0, 1fr) 280px; }
   .app-body.workspace-body.with-inspector { grid-template-columns: minmax(0, 1fr) 280px; }
+  .app-body.workspace-body.with-paths.with-inspector.is-compare { grid-template-columns: 240px minmax(0, 1fr) 360px; }
+  .app-body.workspace-body.with-inspector.is-compare { grid-template-columns: minmax(0, 1fr) 360px; }
   .workspace-canvas-bar { padding: 8px; }
   .field-options { flex-wrap: wrap; }
 }
@@ -152,7 +156,10 @@ body.desktop.desktop-macos .workspace-toolbar { padding-left: 100px; }
   .workspace-toolbar { gap: 3px; padding-inline: 10px; }
   .app-body.workspace-body.with-inspector { grid-template-columns: minmax(0, 1fr); }
   .app-body.workspace-body.with-paths.with-inspector { grid-template-columns: 260px minmax(0, 1fr); }
+  .app-body.workspace-body.with-inspector.is-compare { grid-template-columns: minmax(0, 1fr); }
+  .app-body.workspace-body.with-paths.with-inspector.is-compare { grid-template-columns: 260px minmax(0, 1fr); }
   .workspace-inspector { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 20; width: 292px; box-shadow: -8px 0 24px var(--shadow); }
+  .workspace-inspector.is-compare { width: min(420px, calc(100vw - 16px)); }
   .workspace-inspector:dir(rtl) { box-shadow: 8px 0 24px var(--shadow); }
   .workspace-empty { padding: 24px; }
 }
@@ -204,3 +211,97 @@ body.desktop.desktop-macos .workspace-toolbar { padding-left: 100px; }
 .workspace-toolbar .history-controls { gap: var(--toolbar-control-gap); margin-inline-start: 0; }
 .toolbar-github { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .canvas-recenter { display: inline-flex; align-items: center; gap: 5px; padding-inline: 8px; white-space: nowrap; }
+
+/* Plan vs. Log temporary comparison inspector (logical properties only). */
+.compare-inspector {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.compare-selector-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 10px;
+  padding-inline: 14px;
+  border-block-end: 1px solid var(--border);
+  background: var(--bar-bg);
+  min-width: 0;
+}
+.compare-picker-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+}
+.compare-picker-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.compare-picker-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+.compare-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  background: var(--btn-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.compare-selector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.compare-load-log-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.compare-temp-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+}
+.compare-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding-block: 28px;
+  padding-inline: 18px;
+  color: var(--fg-dim);
+}
+.compare-empty-icon {
+  color: var(--fg-dim);
+}
+.compare-empty h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.compare-empty p {
+  margin: 0;
+  max-width: 34ch;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.compare-inspector .pvl-panel {
+  flex: 0 0 auto;
+}

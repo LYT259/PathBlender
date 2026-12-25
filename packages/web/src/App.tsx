@@ -18,7 +18,9 @@ import { WelcomeScreen } from './components/WelcomeScreen';
 import { UsageTip, useUsageTip } from './components/UsageTip';
 import { OnboardingTasks, useTourProgress, type TourTaskId } from './components/OnboardingTasks';
 import {
+  applyAllianceChange,
   applyProfileToRobot,
+  comparePlanVsLog,
   CUSTOM_FIELD_ID,
   detectCollisions,
   detectFieldBounds,
@@ -42,7 +44,7 @@ import {
   type FieldArtStyle,
   withSeasonGeometry,
 } from '@pathblender/core';
-import type { FieldPackage, RobotGeometry, RobotProfile, SessionCheckConditions, SessionCheckState, SessionTrajectory } from '@pathblender/core';
+import type { FieldPackage, RobotGeometry, RobotProfile, SessionCheckConditions, SessionCheckState, SessionTrajectory, Trajectory } from '@pathblender/core';
 import { filesFromDataTransfer, toIncoming, type IncomingFile } from './dropped-files';
 import {
   createImportOriginalsStore,
@@ -56,7 +58,11 @@ import { ShareDialog } from './ble/ShareDialog';
 import { bleCancel } from './ble/client';
 import './wpilog/WpilogImportDialog.css';
 import './hoot/HootImportFlow.css';
-import { displayName, robotsFromImport, type LibraryProfile, type LibraryRoute } from './route-library';
+import { displayName, robotsFromImport, routeLabel, sameRouteTrajectory, type LibraryProfile, type LibraryRoute } from './route-library';
+import { robotIdentity } from './robot-identity';
+import { useLengthUnit } from './length-units';
+import { PlanVsLogPanel } from './components/PlanVsLogPanel';
+import { compareText, createCompareTranslator } from './compare-copy';
 import { withTeamPlaceholders } from './team-placeholder';
 import { withColorblindPalette } from './session-colors';
 import { loadAutosave, readSessionUi, saveAutosave } from './autosave';
@@ -181,6 +187,7 @@ export function App() {
 
 function AppBody() {
   const { lang, t: tr, n } = useI18n();
+  const [lengthUnit] = useLengthUnit();
   // Reverse-scroll lives in the zoom module both canvases read — keep it
   // in sync here so 2D also flips while no 3D scene is mounted. The saved
   // checkbox reverses each scheme's own factory direction (Onshape scroll
@@ -217,6 +224,25 @@ function AppBody() {
   // Bumped by Edit ▸ Rename Selected Team — RobotList opens the inline editor.
   const [renameSignal, setRenameSignal] = useState(0);
   const [inspectorMode, setInspectorMode] = useState<'checks' | 'robot'>('checks');
+  // Temporary Plan vs. Log comparison view (Stage 07-2A): never mutates
+  // `robots`, `visible`, collision checks, selection, or session persistence.
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [comparePlanKey, setComparePlanKey] = useState<string | null>(null);
+  const [compareLogKey, setCompareLogKey] = useState<string | null>(null);
+  const [compareOffsetS, setCompareOffsetS] = useState(0);
+  const [compareAutoAlign, setCompareAutoAlign] = useState(false);
+  const [compareLogs, setCompareLogs] = useState<Array<{ id: string; relPath: string; trajectory: Trajectory }>>([]);
+  const [compareWpilogQueue, setCompareWpilogQueue] = useState<WpilogIncomingFile[] | null>(null);
+  const compareLogInputRef = useRef<HTMLInputElement>(null);
+  const resetCompareState = useCallback(() => {
+    setCompareOpen(false);
+    setComparePlanKey(null);
+    setCompareLogKey(null);
+    setCompareOffsetS(0);
+    setCompareAutoAlign(false);
+    setCompareLogs([]);
+    setCompareWpilogQueue(null);
+  }, []);
   const [errors, setErrors] = useState<{ fileName: string; message: string }[]>([]);
   const [view3D, setView3D] = useState(loadView3D);
   // Once the user has entered 3D this session, the 3D canvas stays mounted
@@ -596,6 +622,7 @@ function AppBody() {
           setWpilogQueue(null);
           setHootQueue(null);
           setTeamAllianceQueue(null);
+          resetCompareState();
           setScene({
             ...restoreSessionAlliance({
               ...restored,
@@ -954,6 +981,7 @@ function AppBody() {
       ? prev.map((r) => (r.trajectory.id === id ? { ...r, visible: true } : r))
       : prev);
     setInspectorMode('robot');
+    setCompareOpen(false);
   }, []);
   // Double-clicking a team's timeline row enters that team's arrangement
   // editing directly; leaving is a click anywhere outside the surface.
@@ -972,6 +1000,137 @@ function AppBody() {
     else composeButtonRef.current?.focus();
   }, [setComposerOpen]);
   const selectedRobot = robots.find((r) => r.trajectory.id === selectedId) ?? robots[0];
+
+  // Plan vs. Log candidates: read-only projection over already-imported plans
+  // and logs (including multi-route team libraries) plus any temporary
+  // compare-only WPILOG extractions. Never duplicates robots into the session.
+  const { planCandidates, logCandidates } = useMemo(() => {
+    type CompareCandidate = {
+      key: string;
+      label: string;
+      trajectory: Trajectory;
+      startDelayS: number;
+      sourceKind: 'session-robot' | 'session-route' | 'compare-log';
+    };
+    const plans: CompareCandidate[] = [];
+    const logs: CompareCandidate[] = [];
+    for (const robot of robots) {
+      const team = robotIdentity(robot.trajectory);
+      const route = displayName(robot.trajectory);
+      const label = team && team !== route ? `${team} · ${route}` : route;
+      const primary: CompareCandidate = {
+        key: `robot:${robot.trajectory.id}`,
+        label,
+        trajectory: robot.trajectory,
+        startDelayS: robot.startDelayS,
+        sourceKind: 'session-robot',
+      };
+      if (robot.trajectory.source === 'wpilog') logs.push(primary);
+      else plans.push(primary);
+
+      const options = robot.routeOptions ?? [];
+      for (const opt of options) {
+        if (robot.routeId === opt.id || sameRouteTrajectory(opt.trajectory, robot.trajectory)) continue;
+        const optName = routeLabel(opt, options);
+        const optLabel = team && team !== optName ? `${team} · ${optName}` : optName;
+        const entry: CompareCandidate = {
+          key: `route:${robot.trajectory.id}:${opt.id}`,
+          label: optLabel,
+          trajectory: opt.trajectory,
+          startDelayS: robot.startDelayS,
+          sourceKind: 'session-route',
+        };
+        if (opt.trajectory.source === 'wpilog') logs.push(entry);
+        else plans.push(entry);
+      }
+    }
+    for (const temp of compareLogs) {
+      const traj = applyAllianceChange(temp.trajectory, alliance, field);
+      logs.push({
+        key: `compare-log:${temp.id}`,
+        label: `${displayName(traj)} · ${compareText(lang, 'entry.tempLogTag')}`,
+        trajectory: traj,
+        startDelayS: 0,
+        sourceKind: 'compare-log',
+      });
+    }
+    return { planCandidates: plans, logCandidates: logs };
+  }, [robots, compareLogs, alliance, field, lang]);
+
+  const activeComparePlan = useMemo(() => {
+    if (comparePlanKey) {
+      const found = planCandidates.find((c) => c.key === comparePlanKey);
+      if (found) return found;
+    }
+    if (selectedRobot && selectedRobot.trajectory.source !== 'wpilog') {
+      const match = planCandidates.find((c) => c.key === `robot:${selectedRobot.trajectory.id}`);
+      if (match) return match;
+    }
+    return planCandidates[0] ?? null;
+  }, [comparePlanKey, planCandidates, selectedRobot]);
+
+  const activeCompareLog = useMemo(() => {
+    if (compareLogKey) {
+      const found = logCandidates.find((c) => c.key === compareLogKey);
+      if (found) return found;
+    }
+    if (selectedRobot && selectedRobot.trajectory.source === 'wpilog') {
+      const match = logCandidates.find((c) => c.key === `robot:${selectedRobot.trajectory.id}`);
+      if (match) return match;
+    }
+    return logCandidates[0] ?? null;
+  }, [compareLogKey, logCandidates, selectedRobot]);
+
+  const compareResult = useMemo(
+    () => (compareOpen && activeComparePlan && activeCompareLog
+      ? comparePlanVsLog(activeComparePlan.trajectory, activeCompareLog.trajectory, {
+          logTimeOffsetS: compareOffsetS,
+          autoAlignTime: compareAutoAlign,
+        })
+      : null),
+    [compareOpen, activeComparePlan, activeCompareLog, compareOffsetS, compareAutoAlign],
+  );
+
+  const compareTranslator = useMemo(() => createCompareTranslator(lang), [lang]);
+
+  const selectComparePlan = useCallback((key: string) => {
+    setComparePlanKey(key);
+    setCompareOffsetS(0);
+    setCompareAutoAlign(false);
+  }, []);
+
+  const selectCompareLog = useCallback((key: string) => {
+    setCompareLogKey(key);
+    setCompareOffsetS(0);
+    setCompareAutoAlign(false);
+  }, []);
+
+  const finishCompareWpilogImport = useCallback((result: WpilogImportResult) => {
+    setCompareWpilogQueue(null);
+    if (result.routes.length > 0) {
+      const added = result.routes.map((route) => ({
+        id: crypto.randomUUID(),
+        relPath: route.relPath,
+        trajectory: route.trajectory,
+      }));
+      setCompareLogs((prev) => [...prev, ...added]);
+      setCompareLogKey(`compare-log:${added[0]!.id}`);
+      setCompareOffsetS(0);
+      setCompareAutoAlign(false);
+    }
+    if (result.failures.length > 0) {
+      setErrors((prev) => [
+        ...prev,
+        ...result.failures.map((failure) => ({ fileName: failure.relPath, message: failure.message })),
+      ]);
+    }
+  }, []);
+
+  const jumpFromCompare = useCallback((planTimeS: number) => {
+    if (!activeComparePlan) return;
+    playback.setPlaying(false);
+    setT(Math.max(0, planTimeS + activeComparePlan.startDelayS));
+  }, [activeComparePlan, playback.setPlaying, setT]);
   // , / . cycle the robot selection in session order (keyboard pass) — the
   // same selectRobot the cards and timeline rows call, inspector included.
   const stepRobot = useCallback((dir: number) => {
@@ -1375,7 +1534,8 @@ function AppBody() {
     playback.setPlaying(false);
     setSelectedId(null);
     setComposerOpen(false);
-  }, [setT, setRobots, playback.setPlaying, setComposerOpen]);
+    resetCompareState();
+  }, [setT, setRobots, playback.setPlaying, setComposerOpen, resetCompareState]);
   // Desktop: native menu commands and visible buttons share the same
   // handlers — the binding lives with the menu block near the end of this
   // component, driven by the shared menu spec (menu-spec.ts).
@@ -1480,6 +1640,7 @@ function AppBody() {
       setCheckRestoreState(null);
       setSelectedId(example.robots[0]?.trajectory.id ?? null);
       setInspectorMode('checks');
+      resetCompareState();
       setView3D(false);
       setErrors([]);
       setT(0);
@@ -1509,6 +1670,7 @@ function AppBody() {
     pendingProfilesRef.current = [];
     setSelectedId(practice[0]!.trajectory.id);
     setInspectorMode('checks');
+    resetCompareState();
     setView3D(false);
     setToleranceS(0);
     setErrors([]);
@@ -1526,6 +1688,7 @@ function AppBody() {
     setCheckRestoreState(null);
     setSelectedId(null);
     setT(0);
+    resetCompareState();
   };
   const exitExample = () => {
     // Ending the example always lands on the welcome page (user 2026-10-04:
@@ -1544,6 +1707,7 @@ function AppBody() {
     hootBatchIdRef.current = null;
     hootPendingWpilogRef.current = false;
     setCheckRestoreState(null);
+    resetCompareState();
   };
   // Landing side of the loader's reload fallback: the reloaded page re-opens
   // the example by itself, unless an autosaved session is already taking over
@@ -1725,7 +1889,7 @@ function AppBody() {
       updateRobot(selectedId, { visible: !(target?.visible ?? true) });
     },
     'remove-selected': () => { if (selectedId) removeSlot(selectedId); },
-    'apply-profile': () => setInspectorMode('robot'),
+    'apply-profile': () => { setCompareOpen(false); setInspectorMode('robot'); },
     'arrange-selected': () => { if (selectedId) openSequenceFor(selectedId); },
     'composer-back': () => closeComposer(),
     fit: () => resetView(),
@@ -1875,7 +2039,7 @@ function AppBody() {
       </header>
       <div className="app-col">
         <ImportBanner errors={errors} onDismiss={() => setErrors([])} />
-        <main className={`app-body workspace-body ${hasFirstCheck ? 'is-first-check' : ''} ${leftOpen ? 'with-paths' : ''} ${rightOpen ? 'with-inspector' : ''}`}>
+        <main className={`app-body workspace-body ${hasFirstCheck ? 'is-first-check' : ''} ${leftOpen ? 'with-paths' : ''} ${rightOpen ? 'with-inspector' : ''} ${compareOpen ? 'is-compare' : ''}`}>
           {leftOpen && <RobotList teamOrder={teamOrder} robots={robots} conflicts={conflicts} selectedId={selectedRobot?.trajectory.id ?? null} onSelect={selectRobot} onImport={openImport} onUpdate={updateRobot} onArrange={openSequenceFor} onSelectSettings={(id, file) => { void applySettingsFile(id, file); }} onRemoveFromMenu={removeSlot} onMirror={toggleMirror} onMirrorButtonClick={toggleMirror} mirroredIds={mirroredIds} onSetTeamAlliance={setRobotTeamAlliance} renameSignal={renameSignal} header={
             hasExample && !tour.dismissed ? <><OnboardingTasks done={tour.done} expanded={tour.expanded} onToggle={tour.toggle} onDismiss={tour.dismiss} />{Object.values(tour.done).every(Boolean) && <ProjectSupport dismissible />}</> : undefined
           } />}
@@ -1884,7 +2048,7 @@ function AppBody() {
               clear={sourceRobots.every((r) => r.visible && !hasEmptyArrangement(r)) && conflicts.length === 0 && bounds.length === 0}
               delayed={(sourceRobots.find((r) => r.trajectory.id === PRACTICE_B_ID)?.startDelayS ?? 0) > 0}
               onPlay={() => { setT(0); playback.setPlaying(true); }}
-              onLocate={(issue) => { setInspectorMode('checks'); jumpToIssue(issue.closestT, [issue.aId, issue.bId]); }}
+              onLocate={(issue) => { setCompareOpen(false); setInspectorMode('checks'); jumpToIssue(issue.closestT, [issue.aId, issue.bId]); }}
               onDelay={() => { playback.setPlaying(false); setComposerOpen(false); setRobots(delayPracticeB); setT(0); }}
               onRestart={startFirstCheck} onExit={exitFirstCheck} />}
             {hasExample && <div className="example-notice"><strong>{tr('welcome.exampleBadge')}</strong><span>{tr('welcome.exampleNotice')}</span><button className="btn small" onClick={exitExample}>{tr('welcome.exitExample')}</button></div>}
@@ -1956,13 +2120,123 @@ function AppBody() {
             {hasRobots && <div className="workspace-status"><span>{tr('workspace.imported', { n: robots.length })}</span>{/* A pure indicator, not a control — no ring, no click (user 2026-10-07). */}
               <span className={`status-check${issueCount ? ' status-warning' : ''}`} role="status"><Icon name={issueCount ? 'warning' : visible.length >= 2 ? 'check' : 'path'} size={14} />{issueCount ? tr('checks.issues', { n: issueCount }) : tr(robots.length === 1 && visible.length === 1 ? 'checks.singleTitle' : visible.length < 2 ? 'checks.pairNeedsTwoTitle' : 'checks.clearTitle')}</span></div>}
           </section>
-          <aside className="workspace-inspector" hidden={!rightOpen}>
+          <aside className={`workspace-inspector${compareOpen ? ' is-compare' : ''}`} hidden={!rightOpen}>
             <div className="inspector-header"><div className="seg inspector-tabs" role="group" aria-label={tr('workspace.panels')}>
-              <button className={inspectorMode === 'checks' ? 'on' : ''} aria-pressed={inspectorMode === 'checks'} onClick={() => setInspectorMode('checks')}>{tr('workspace.checks')}{issueCount > 0 && <span className="tab-count">{issueCount}</span>}</button>
-              <button className={inspectorMode === 'robot' ? 'on' : ''} aria-pressed={inspectorMode === 'robot'} onClick={() => setInspectorMode('robot')}>{tr('workspace.details')}</button>
+              <button className={!compareOpen && inspectorMode === 'checks' ? 'on' : ''} aria-pressed={!compareOpen && inspectorMode === 'checks'} onClick={() => { setCompareOpen(false); setInspectorMode('checks'); }}>{tr('workspace.checks')}{issueCount > 0 && <span className="tab-count">{issueCount}</span>}</button>
+              <button className={!compareOpen && inspectorMode === 'robot' ? 'on' : ''} aria-pressed={!compareOpen && inspectorMode === 'robot'} onClick={() => { setCompareOpen(false); setInspectorMode('robot'); }}>{tr('workspace.details')}</button>
+              <button className={compareOpen ? 'on' : ''} aria-pressed={compareOpen} title={compareText(lang, 'entry.tabHint')} data-compare-tab="true" onClick={() => setCompareOpen(true)}>{compareText(lang, 'entry.tab')}</button>
             </div></div>
-            {inspectorMode === 'checks' && <ConflictPanel robots={robots} conflicts={conflicts} bounds={bounds} obstacleHits={obstacleHits} obstacleDefs={obstacleDefs} onJump={jumpToIssue} toleranceS={toleranceS} onToleranceChange={setToleranceS} checkRestoreState={checkRestoreState} onDismissCheckRestore={() => setCheckRestoreState(null)} guide={issueCount > 0 && showCheckTip && <UsageTip text={tr('onboarding.check')} onDismiss={dismissCheckTip} />} />}
-            {inspectorMode === 'robot' && <div className="inspector-scroll"><RobotInspector robot={selectedRobot ? withSeasonGeometry(selectedRobot, field.year) : undefined} libraryProfiles={selectedRobot?.profileOptions ?? []} onApplyProfile={applyProfile} /></div>}
+            {!compareOpen && inspectorMode === 'checks' && <ConflictPanel robots={robots} conflicts={conflicts} bounds={bounds} obstacleHits={obstacleHits} obstacleDefs={obstacleDefs} onJump={jumpToIssue} toleranceS={toleranceS} onToleranceChange={setToleranceS} checkRestoreState={checkRestoreState} onDismissCheckRestore={() => setCheckRestoreState(null)} guide={issueCount > 0 && showCheckTip && <UsageTip text={tr('onboarding.check')} onDismiss={dismissCheckTip} />} />}
+            {!compareOpen && inspectorMode === 'robot' && <div className="inspector-scroll"><RobotInspector robot={selectedRobot ? withSeasonGeometry(selectedRobot, field.year) : undefined} libraryProfiles={selectedRobot?.profileOptions ?? []} onApplyProfile={applyProfile} /></div>}
+            {compareOpen && (
+              <div className="compare-inspector">
+                <div className="compare-selector-bar">
+                  <div className="compare-picker-grid">
+                    <label className="compare-picker-field">
+                      <span className="compare-picker-label">{compareText(lang, 'entry.planLabel')}</span>
+                      <SelectControl
+                        className="compare-select"
+                        aria-label={compareText(lang, 'entry.planSelectAria')}
+                        value={activeComparePlan?.key ?? ''}
+                        disabled={planCandidates.length === 0}
+                        onValueChange={selectComparePlan}
+                      >
+                        {planCandidates.length === 0
+                          ? <option value="" disabled>{compareText(lang, 'entry.noPlans')}</option>
+                          : planCandidates.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.label}</option>)}
+                      </SelectControl>
+                    </label>
+                    <label className="compare-picker-field">
+                      <span className="compare-picker-label">{compareText(lang, 'entry.logLabel')}</span>
+                      <SelectControl
+                        className="compare-select"
+                        aria-label={compareText(lang, 'entry.logSelectAria')}
+                        value={activeCompareLog?.key ?? ''}
+                        disabled={logCandidates.length === 0}
+                        onValueChange={selectCompareLog}
+                      >
+                        {logCandidates.length === 0
+                          ? <option value="" disabled>{compareText(lang, 'entry.noLogs')}</option>
+                          : logCandidates.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.label}</option>)}
+                      </SelectControl>
+                    </label>
+                  </div>
+                  <div className="compare-selector-actions">
+                    <button
+                      type="button"
+                      className="btn small compare-load-log-btn"
+                      title={compareText(lang, 'entry.loadLogHint')}
+                      onClick={() => compareLogInputRef.current?.click()}
+                    >
+                      <Icon name="import" size={14} />
+                      {compareText(lang, 'entry.loadLog')}
+                    </button>
+                    {compareLogs.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn small compare-clear-temp-btn"
+                        onClick={() => {
+                          setCompareLogs([]);
+                          setCompareLogKey(null);
+                          setCompareOffsetS(0);
+                          setCompareAutoAlign(false);
+                        }}
+                      >
+                        {compareText(lang, 'entry.clearTempLogs')}
+                      </button>
+                    )}
+                    <input
+                      ref={compareLogInputRef}
+                      type="file"
+                      accept=".wpilog"
+                      hidden
+                      data-compare-log-input="true"
+                      onChange={(e) => {
+                        const file = e.currentTarget.files?.[0];
+                        try { e.currentTarget.value = ''; } catch { /* ignore */ }
+                        if (!file) return;
+                        setCompareWpilogQueue([{ file, relPath: file.name }]);
+                      }}
+                    />
+                  </div>
+                  <p className="compare-temp-note">{compareText(lang, 'entry.tempNote')}</p>
+                </div>
+                {compareResult && activeComparePlan && activeCompareLog ? (
+                  <PlanVsLogPanel
+                    result={compareResult}
+                    planLabel={activeComparePlan.label}
+                    logLabel={activeCompareLog.label}
+                    currentPlanTimeS={t - activeComparePlan.startDelayS}
+                    lengthUnit={lengthUnit}
+                    lang={lang}
+                    colorblind={colorblind}
+                    t={compareTranslator}
+                    onJump={jumpFromCompare}
+                    onOffsetChange={setCompareOffsetS}
+                    onAutoAlignChange={setCompareAutoAlign}
+                    onClose={() => setCompareOpen(false)}
+                  />
+                ) : (
+                  <div className="compare-empty" role="region" aria-label={compareText(lang, 'title')}>
+                    <div className="compare-empty-icon"><Icon name="path" size={22} /></div>
+                    <h3>{compareText(lang, 'entry.emptyTitle')}</h3>
+                    <p>
+                      {compareText(
+                        lang,
+                        planCandidates.length === 0 && logCandidates.length === 0
+                          ? 'entry.needBoth'
+                          : planCandidates.length === 0
+                            ? 'entry.needPlan'
+                            : 'entry.needLog',
+                      )}
+                    </p>
+                    <button type="button" className="btn small" onClick={() => setCompareOpen(false)}>
+                      {compareText(lang, 'close')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </aside>
         </main>
         {/* Playback spans the full workspace, below both side panels. */}
@@ -2008,6 +2282,14 @@ function AppBody() {
             hootPendingWpilogRef.current = false;
             setWpilogQueue(null);
           }}
+        />
+      )}
+      {compareWpilogQueue && compareWpilogQueue.length > 0 && (
+        <WpilogImportDialog
+          files={compareWpilogQueue}
+          field={field}
+          onDone={finishCompareWpilogImport}
+          onCancel={() => setCompareWpilogQueue(null)}
         />
       )}
       {hootQueue && hootQueue.length > 0 && (
