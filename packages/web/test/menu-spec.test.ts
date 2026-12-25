@@ -59,18 +59,14 @@ describe('menu spec', () => {
     expect(file.items.find((e) => e.id === 'import')?.accelerator).toBe('CmdOrCtrl+O');
   });
 
-  it('viewer-only websites drop save/export/open-session but keep both imports', () => {
+  it('viewer-only websites drop share/save/export but keep both imports, open-session and clear', () => {
     const file = find(buildMenuSpec(ctx({ viewerOnly: true })), 'File')!;
-    const ids = idsOf(file.items);
-    expect(ids).not.toContain('save');
-    expect(ids).not.toContain('export-package');
-    expect(ids).not.toContain('export-gif');
-    expect(ids).not.toContain('open-session');
-    // The website is meant to import the way the app does, folder included;
-    // only the write/export doors are trimmed.
-    expect(ids).toContain('import-folder');
-    expect(ids).toContain('import');
-    expect(ids).toContain('clear');
+    // #440: opening a saved session is read-only (same as the welcome entry);
+    // only share/save/export doors stay trimmed. Exact order also pins a
+    // single separator before Clear and zero double separators.
+    expect(idsOf(file.items)).toEqual([
+      'import', 'import-folder', 'open-session', 'role:separator', 'clear',
+    ]);
   });
 
   it('Edit menu maps the per-team context-menu actions to the selected robot', () => {

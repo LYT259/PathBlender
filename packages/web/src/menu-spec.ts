@@ -80,7 +80,7 @@ export interface MenuContext {
   speed: number;
   playbackRange: 'full' | 'paths';
   hasIssues: boolean;
-  /** Website-only build: no save/export/open-session (viewer.ts). */
+  /** Website-only build: no BLE share/save/export (viewer.ts); read-only open-session stays (#440). */
   viewerOnly: boolean;
   isDesktop: boolean;
   /** The built-in example session is on the field (enables the tour entry). */
@@ -129,7 +129,9 @@ export function buildMenuSpec(ctx: MenuContext): MenuSection[] {
   ];
   if (!ctx.viewerOnly) {
     fileItems.push(item('share-ble', t('ble.menu')));
-    fileItems.push(item('open-session', t('welcome.openSession')));
+  }
+  fileItems.push(item('open-session', t('welcome.openSession')));
+  if (!ctx.viewerOnly) {
     fileItems.push(sep());
     fileItems.push(item('save', t('actions.save'), { accelerator: 'CmdOrCtrl+S' }));
     fileItems.push(item('export-package', t('menu.exportPackage')));
