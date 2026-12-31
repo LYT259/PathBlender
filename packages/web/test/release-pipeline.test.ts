@@ -1461,6 +1461,32 @@ describe('update chain verification workflow (update-verify.yml)', () => {
     }
     expect((run.match(/::error::/g) ?? []).length).toBeGreaterThan(0);
   });
+
+  it('tolerates portal-unmount E_FAIL in Invoke-Element and falls back to combobox keyboard selection (#506)', () => {
+    // Run 52932118552 / 52934597738 proved Edge WebView2 on windows-2025-vs2026
+    // (20261213+) throws COM E_FAIL and detaches SelectControl's portaled
+    // <button role="option"> during UIA Invoke/Select without triggering React
+    // onClick. Invoke-Element must keep Invoke first, fall through across
+    // SelectionItem/ExpandCollapse, detect node detachment cleanly instead of
+    // aborting before checking Save, and fall back to the real WAI-ARIA
+    // combobox keyboard sequence (End + Enter) when Save stays disabled.
+    const invokeFnStart = run.indexOf('function Invoke-Element($El)');
+    const invokeFnEnd = run.indexOf('function Log-Line', invokeFnStart);
+    expect(invokeFnStart).toBeGreaterThan(0);
+    expect(invokeFnEnd).toBeGreaterThan(invokeFnStart);
+    const invokeFn = run.slice(invokeFnStart, invokeFnEnd);
+    expect(invokeFn).toContain('$order = @("Invoke", "SelectionItem", "ExpandCollapse")');
+    expect(invokeFn).toContain('GetSupportedPatterns()');
+    expect(invokeFn).toContain('detached during');
+    const betaClickIdx = run.indexOf('Invoke-Element $beta');
+    const kbdFallbackIdx = run.indexOf('SendWait("{END}")');
+    const kbdEnterIdx = run.indexOf('SendWait("{ENTER}")');
+    const saveClickIdx = run.indexOf('Invoke-Element $save');
+    expect(betaClickIdx).toBeGreaterThan(0);
+    expect(kbdFallbackIdx, 'combobox End keyboard fallback missing').toBeGreaterThan(betaClickIdx);
+    expect(kbdEnterIdx, 'combobox Enter keyboard fallback missing').toBeGreaterThan(kbdFallbackIdx);
+    expect(saveClickIdx).toBeGreaterThan(kbdEnterIdx);
+  });
 });
 
 describe('Windows service-worker recovery acceptance', () => {
