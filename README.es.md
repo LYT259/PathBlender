@@ -31,18 +31,18 @@ PathBlender cubre ese hueco:
 - **Reproducción en línea de tiempo unificada** — todos los robots sobre un mismo reloj autónomo (15 s; 20 s en la temporada 2026), reproducir / pausar / desplazar / controlar la velocidad (0,25×–1×);
 - **Comprobación de colisiones e interferencias** — solapamiento de rectángulos de parachoques (OBB) a lo largo de toda la línea de tiempo, con informe de conflictos (quiénes, cuándo, dónde) y marcas de salida del campo;
 - **Vista 3D del campo** — modelos oficiales de los campos de FRC 2022–2026 (construcción soldada y de AndyMark cuando difieren), órbita libre y encuadre en un clic; los campos personalizados importados permanecen en 2D. La vista 2D ofrece un estilo esquemático y otro renderizado por temporada, con la disposición oficial de AprilTags superpuesta;
-- **Biblioteca de rutas** — importa una carpeta completa del directorio deploy de cualquier equipo: los archivos ajenos se omiten y cada ruta entra en una biblioteca; un selector junto a cada robot cambia su autonomía activa en vivo. Los `settings.json` de PathPlanner aplican las dimensiones reales de los parachoques;
+- **Biblioteca de rutas** — importa una carpeta completa del directorio deploy de cualquier equipo: los archivos ajenos se omiten y cada ruta entra en la biblioteca de ese equipo, lista para cambiar la autonomía activa más adelante. Los `settings.json` (o `.chor`) de PathPlanner/Choreo aplican a las rutas `.path` / `.auto` del equipo las dimensiones y la temporización soportadas de su robot;
 
 - **Cero instalación, cero subidas (web)** — una aplicación web estática: los archivos de rutas se analizan y comprueban localmente en tu navegador;
 - **También aplicación de escritorio** — la misma interfaz en un entorno Tauri ligero para macOS, Windows y Linux, que añade guardar/abrir sesiones, repetición GIF y exportación de paquete de solución, y actualizaciones integradas (canal estable o beta). Las comprobaciones de actualización del escritorio contactan con GitHub Releases.
-- **Compartir cercano por Bluetooth** (solo escritorio) — envía archivos de rutas directamente al ordenador de al lado por Bluetooth; no disponible en la web.
+- **Compartir cercano por Bluetooth** (solo escritorio; Beta) — envía archivos de rutas directamente al ordenador de al lado por Bluetooth; no disponible en la web.
 
 ## Inicio rápido
 
 1. Consigue la aplicación (ver abajo) — o pulsa **Prueba tu primera comprobación de rutas** en la pantalla de bienvenida para seguir un ejercicio guiado con tres rutas sintéticas. **Probar un ejemplo** abre aparte la sesión multirrobot integrada.
 2. Importa los archivos de rutas de cada equipo de la alianza — `.traj`, `.ghostauto`, `.path`, `.auto`, mezclados libremente (un archivo o una carpeta entera, en la web y en el escritorio; cada `.path` referenciado por un `.auto` debe llegar en el mismo lote). Los archivos rotos se informan uno a uno sin detener a los demás.
-3. Pulsa **reproducir**. Los conflictos aparecen como anillos rojos en el campo, segmentos rojos en la línea de tiempo y entradas en el panel de conflictos (quiénes, cuándo, dónde) — pulsa una para saltar el reloj a ese instante.
-4. Investiga: cambia la ruta de un robot desde la biblioteca, alterna la vista de alianza o avanza el reloj. Cuando sepas qué hay que cambiar, hazlo en la herramienta del equipo dueño, reexporta y suelta el archivo nuevo — la sesión se actualiza en el sitio.
+3. Pulsa **reproducir**. Los conflictos aparecen como anillos rojos en el campo 2D, parachoques en rojo y entradas en el panel de comprobaciones (quiénes, cuándo, dónde) — pulsa una para saltar el reloj a ese instante. Los robots ocultos quedan fuera de las comprobaciones.
+4. Investiga: cambia la ruta de un robot desde la biblioteca, alterna la vista de alianza o avanza el reloj. Cuando sepas qué hay que cambiar, hazlo en la herramienta del equipo dueño, reexporta e importa el archivo nuevo (se añade como un robot nuevo: oculta o elimina el anterior) y vuelve a comprobar.
 5. **Comparte** el resultado: guarda un archivo de sesión o exporta un GIF de la vista 2D — además de un paquete de solución con todo lo que necesita el socio — para el chat de la alianza (aplicación de escritorio).
 
 ![Informe de colisiones](docs/screenshots/collision-report.png)
@@ -55,19 +55,23 @@ PathBlender cubre ese hueco:
 | `.ghostauto` | Fork Collaborative de PathPlanner (FRC 103, MIT) | Incluye geometría de parachoques y nombre del equipo |
 | `.path` | PathPlanner (MIT) | Trayectoria generada localmente — algoritmo de PathPlannerLib portado |
 | `.auto` | PathPlanner (MIT) | Secuencias de rutas con semántica de esperas y comandos |
-| `settings.json` | PathPlanner (MIT) | Dimensiones de parachoques de los robots de ese proyecto |
-| `.wpilog` | WPILib (BSD-3) | Registro real del robot: elige la entrada de pose y el intervalo autónomo, y repite la ruta grabada junto a las planificadas |
+| `settings.json` / `.chor` | PathPlanner / Choreo (MIT / BSD-3) | Dimensiones y temporización del robot de ese proyecto para sus rutas `.path` / `.auto`; sin este archivo, la temporización es una estimación con valores por defecto |
+| `.wpilog` (Beta) | WPILib (BSD-3) | Registro real del robot: elige la entrada de pose y el intervalo autónomo (una señal DriverStation lo detecta sola; si no hay, escribe inicio y fin) y repite la ruta grabada junto a las planificadas |
+| `.hoot` (Beta, solo escritorio) | CTRE | Se convierte localmente con el conversor oficial owlet, que la app descarga con tu consentimiento en la primera importación (necesita internet una sola vez; después funciona sin conexión). En la web, conviértelo antes a `.wpilog` con Phoenix Tuner |
 | `.pb` | Este proyecto | Archivo de sesión: todos los robots + ajustes + campo (el `.ghpb.json` anterior al renombre también se abre) |
 
 Campos: FRC 2022–2026 integrados, más importación de campos personalizados con calibración y un JSON de disposición de AprilTags de WPILib/PhotonVision (sirve para cualquier otra temporada o un campo de práctica).
 
+Temporización: las rutas `.path` / `.auto` se generan localmente y cada robot muestra de dónde viene su tiempo (registro real, configuración real del equipo, parcial o estimación por defecto). En un `.auto` las esperas explícitas cuentan, los comandos con nombre tardan un tiempo desconocido y los grupos paralelos/race/deadline se previsualizan en secuencia. Comprueba los resultados en el robot.
+
 ## Dónde conseguirla
 
+- **Elige la versión**: en la página de releases, **Latest** es la versión estable y las entradas marcadas **Pre-release** son Betas. La importación de registros (`.wpilog`, `.hoot`), la comparación plan vs registro y el compartir cercano no están en v0.1.9; usa una Beta para ello.
 - **macOS** (macOS 13+) — descarga el DMG Universal (`*_universal.dmg`; una sola descarga para Apple Silicon e Intel) desde [GitHub Releases](https://github.com/LYT259/pathblender/releases), ábrelo y arrastra PathBlender a Aplicaciones.
-- **Windows** (x86_64) — descarga el instalador NSIS `*_x64-setup.exe` (en línea) o `*_x64-offline-setup.exe` (sin conexión, con WebView2 integrado) desde la página de releases y ejecútalo.
+- **Windows** (x86_64) — descarga el instalador NSIS `*_x64-setup.exe` (en línea) o `*_x64-offline-setup.exe` (sin conexión, con WebView2 integrado; solo en versiones Beta) desde la página de releases y ejecútalo.
 - **Linux** (x86_64) — descarga el paquete DEB, AppImage o RPM desde la página de releases (la guía de usuario incluye ejemplos de instalación por terminal). Las actualizaciones integradas usan el AppImage; los usuarios de DEB/RPM actualizarán instalando el paquete nuevo sobre el anterior.
 - Actualizaciones: menú **PathBlender → Buscar actualizaciones…** (en betas: activa antes el canal beta en **Preferencias → Actualizaciones**). Los demás archivos de la página de releases (`.tar.gz`, `.sig`, `.json`) son internos del actualizador — no los necesitas.
-- **Aplicación web** (compilación visor: las mismas importaciones que la aplicación — archivos y carpetas enteras — más reproducción y comprobación; sin guardar sesiones ni exportar GIF o paquete de solución) — sitio oficial en [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), con [pathblender.pages.dev](https://pathblender.pages.dev) como espejo de respaldo.
+- **Aplicación web** (ejecuta el código Beta: las mismas importaciones que la aplicación — archivos y carpetas enteras — más reproducción, comprobación y comparación plan vs registro; puede abrir sesiones guardadas pero no guardar ni exportar nada) — sitio oficial en [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), con [pathblender.pages.dev](https://pathblender.pages.dev) como espejo de respaldo.
 
 ## Privacidad
 

@@ -2,15 +2,19 @@
  * Applying an imported robot profile to a trajectory (red book §6.6
  * companion read, landed 2026-10-04).
  *
- * Geometry always applies. When the profile carries drive-train dynamics
- * and the trajectory is a regenerable PathPlanner import (`.path` files and
- * `.auto` routines carry no samples — their timeline comes from generation
- * against a robot config), the timeline is regenerated against the real
- * robot instead of the app default. The regenerated trajectory records its
- * timing provenance (Trajectory.timingSource): 'full-config' when every
- * dynamics parameter came from the profile, 'partial-config' when some
- * still fall back to defaults — the warning then names them, so a partial
- * application never erases the estimate story (§16.39 direction 4).
+ * Geometry always applies. Bumper offsets are geometry provenance, not
+ * timing: a value the parser guards rejected becomes 0 and is named in a
+ * warning here, so `geometrySource='file'` never hides an unapplied offset
+ * (#458; §16.39 keeps collision geometry and timing completeness apart).
+ * When the profile carries drive-train dynamics and the trajectory is a
+ * regenerable PathPlanner import (`.path` files and `.auto` routines carry
+ * no samples — their timeline comes from generation against a robot
+ * config), the timeline is regenerated against the real robot instead of
+ * the app default. The regenerated trajectory records its timing
+ * provenance (Trajectory.timingSource): 'full-config' when every dynamics
+ * parameter came from the profile, 'partial-config' when some still fall
+ * back to defaults — the warning then names them, so a partial application
+ * never erases the estimate story (§16.39 direction 4).
  * Full-config is still a plan, never a measurement of the real robot.
  * Choreo imports embed their samples and are never regenerated (timingSource
  * stays undefined); WPILOG-derived trajectories are logged reality, never
@@ -249,6 +253,46 @@ export interface PathRegeneration {
   warnings: string[];
 }
 
+/** Opening of every bumper-offset note, so a later profile can retire it. */
+const BUMPER_OFFSET_NOTE = 'bumper offset "';
+
+/**
+ * Notes for geometry fields the profile carried but could not apply (a
+ * bumper offset the parser guards rejected, #458). Geometry provenance is
+ * separate from timing provenance: a rejected offset never changes the
+ * dynamics story, yet `geometrySource='file'` alone must not read as "every
+ * geometry field was adopted". Only the value's type is repeated — never
+ * untrusted file content; a rejected finite number is safe to name.
+ */
+function geometryWarnings(profile: RobotProfile): string[] {
+  const rejected = profile.rejectedGeometryFields;
+  if (!rejected) return [];
+  const notes: string[] = [];
+  for (const [field, limit] of [['bumperOffsetX', 'length'], ['bumperOffsetY', 'width']] as const) {
+    const raw = rejected[field];
+    if (raw === undefined) continue;
+    const reason = typeof raw === 'number'
+      ? `${raw} m is beyond half the bumper ${limit}, so the bumper box cannot hold it`
+      : `found ${Array.isArray(raw) ? 'an array' : `${typeof raw === 'object' ? 'an' : 'a'} ${typeof raw}`}`;
+    notes.push(
+      `bumper offset "${field}" from profile "${profile.name}" is invalid (${reason}) — not applied, treated as 0 m`,
+    );
+  }
+  return notes;
+}
+
+/** Current notes replace any earlier ones, so switching profiles never
+ * leaves a stale claim; nothing changes for a profile without findings. */
+function withGeometryWarnings(warnings: string[], notes: string[]): string[] {
+  if (notes.length === 0 && !warnings.some((warning) => warning.startsWith(BUMPER_OFFSET_NOTE))) {
+    return warnings;
+  }
+  return [
+    ...warnings.filter((warning) => !warning.startsWith(BUMPER_OFFSET_NOTE)),
+    ...notes,
+  ];
+}
+
 /**
  * Regenerate one .path timeline — against the profile's config when it
  * carries dynamics, else the app default — and rebuild the timing state and
@@ -304,6 +348,7 @@ export function applyProfileToRobot(robot: SessionTrajectory, profile: RobotProf
  * the v1.14 read-only lock upstream.
  */
 export function applyProfileToTrajectory(traj: Trajectory, profile: RobotProfile): Trajectory {
+  const geometryNotes = geometryWarnings(profile);
   const base: Trajectory = {
     ...traj,
     geometry: profile.geometry,
@@ -312,6 +357,7 @@ export function applyProfileToTrajectory(traj: Trajectory, profile: RobotProfile
     geometrySource: 'file',
     massKG: profile.massKG,
     holonomic: profile.holonomic,
+    warnings: withGeometryWarnings(traj.warnings, geometryNotes),
   };
 
   const editable = traj.editable;
@@ -336,6 +382,7 @@ export function applyProfileToTrajectory(traj: Trajectory, profile: RobotProfile
       ...base,
       editable: { kind: 'pathplanner', path },
       ...regenerated,
+      warnings: withGeometryWarnings(regenerated.warnings, geometryNotes),
     };
   }
 
@@ -370,7 +417,7 @@ export function applyProfileToTrajectory(traj: Trajectory, profile: RobotProfile
       durationS,
       events: generated.events,
       timingSource,
-      warnings: [...new Set(warnings)],
+      warnings: withGeometryWarnings([...new Set(warnings)], geometryNotes),
     };
   }
 

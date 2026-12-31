@@ -6,7 +6,7 @@
  * explicit name hint plus user confirmation in the import dialog.
  */
 
-import type { WpilogCatalog, WpilogEntry } from './container';
+import type { WpilogCatalog, WpilogDataRecord, WpilogEntry } from './container';
 import { catalogWpilog, scanWpilogRecords } from './container';
 import {
   buildStructSet,
@@ -274,30 +274,34 @@ interface StepSample<T> {
   value: T;
 }
 
+type EntrySinkHandler = (record: WpilogDataRecord) => void;
+
+function addEntrySink(sinks: Map<number, EntrySinkHandler[]>, entryId: number, handler: EntrySinkHandler): void {
+  const existing = sinks.get(entryId);
+  if (existing) existing.push(handler);
+  else sinks.set(entryId, [handler]);
+}
+
 /**
- * Decode one small entry into timestamped values (sorted). Mode/enable
- * signals log on change, so a targeted second pass is cheap even in huge
- * logs and never allocates for the rest of the file.
+ * Run per-entry sinks in ONE record-stream pass (scanWpilogRecords stops at the
+ * same EOF / truncation / bad timestamp regardless of which records handlers read).
  */
-function collectSamples<T>(
+function scanEntrySinks(
   bytes: Uint8Array,
-  catalog: WpilogCatalog,
-  entryId: number,
-  decode: (payload: Uint8Array) => T | null,
-): StepSample<T>[] {
-  const out: StepSample<T>[] = [];
-  scanWpilogRecords(bytes, catalog.header.firstRecordOffset, {
+  firstRecordOffset: number,
+  sinks: Map<number, EntrySinkHandler[]>,
+): void {
+  if (sinks.size === 0) return;
+  scanWpilogRecords(bytes, firstRecordOffset, {
     onStart: () => undefined,
     onFinish: () => undefined,
     onMetadata: () => undefined,
     onData: (record) => {
-      if (record.entryId !== entryId) return;
-      const value = decode(record.payload);
-      if (value !== null) out.push({ timestampUs: record.timestampUs, value });
+      const handlers = sinks.get(record.entryId);
+      if (!handlers) return;
+      for (let i = 0; i < handlers.length; i++) handlers[i]!(record);
     },
   });
-  out.sort((a, b) => a.timestampUs - b.timestampUs);
-  return out;
 }
 
 function entryByName(catalog: WpilogCatalog, name: string): WpilogEntry | undefined {
@@ -305,19 +309,38 @@ function entryByName(catalog: WpilogCatalog, name: string): WpilogEntry | undefi
 }
 
 const AUTONOMOUS_TEXT = /auton/i;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
 
-function controlWordIntervals(
-  bytes: Uint8Array,
-  catalog: WpilogCatalog,
+interface SignalBucket<T> {
+  samples: StepSample<T>[];
+}
+
+function createSignalBucket<T>(
+  decode: (payload: Uint8Array) => T | null,
+): { bucket: SignalBucket<T>; handler: EntrySinkHandler } {
+  const bucket: SignalBucket<T> = { samples: [] };
+  return {
+    bucket,
+    handler: (record) => {
+      const value = decode(record.payload);
+      if (value !== null) bucket.samples.push({ timestampUs: record.timestampUs, value });
+    },
+  };
+}
+
+function sortedBucketSamples<T>(bucket: SignalBucket<T>): StepSample<T>[] {
+  bucket.samples.sort((a, b) => a.timestampUs - b.timestampUs);
+  return bucket.samples;
+}
+
+const decodeBoolByte = (payload: Uint8Array): boolean | null => (payload.length >= 1 ? payload[0] !== 0 : null);
+const decodeAutoText = (payload: Uint8Array): boolean => AUTONOMOUS_TEXT.test(UTF8_DECODER.decode(payload));
+
+function controlWordSignalDecoder(
+  layout: StructLayout,
   schemas: WpilogSchemaSet,
-  entryName: string,
-): WpilogAutoInterval[] | null {
-  const entry = entryByName(catalog, entryName);
-  if (!entry || !entry.type.startsWith('struct:')) return null;
-  const schemaName = entry.type.slice('struct:'.length);
-  const layout = schemas.layouts.get(schemaName);
-  if (!layout) return null;
-  const samples = collectSamples(bytes, catalog, entry.id, (payload) => {
+): (payload: Uint8Array) => { enabled: boolean; autonomous: boolean } | null {
+  return (payload) => {
     if (payload.length < layout.sizeBytes) return null;
     const decoded = decodeStructValue(layout, payload, (name) => schemas.layouts.get(name));
     if (!decoded) return null;
@@ -330,10 +353,7 @@ function controlWordIntervals(
       ? mode === 1
       : typeof mode === 'string' ? AUTONOMOUS_TEXT.test(mode) : false;
     return { enabled, autonomous };
-  });
-  if (samples.length === 0) return null;
-  const intervals = booleanIntervals(samples, `control word (${entry.name})`);
-  return intervals.length > 0 ? intervals : null;
+  };
 }
 
 /** Intervals where enabled && autonomous from a merged step series. */
@@ -362,37 +382,15 @@ function booleanIntervals(
 }
 
 /**
- * Intervals from an enabled boolean + an autonomous signal (boolean or
- * mode string). Returns null when either series is absent/empty.
+ * Merge an enabled series with an autonomous series on the time axis: at any
+ * instant the latest sample of each series applies (both must be sorted).
  */
-function booleanPairIntervals(
-  bytes: Uint8Array,
-  catalog: WpilogCatalog,
-  enabledName: string,
-  autonomousName: string,
-  modeName: string | undefined,
+function booleanPairFromSamples(
+  enabledSamples: StepSample<boolean>[],
+  autonomousSamples: StepSample<boolean>[],
   source: string,
 ): WpilogAutoInterval[] | null {
-  const enabled = entryByName(catalog, enabledName);
-  if (!enabled || enabled.type !== 'boolean') return null;
-  const enabledSamples = collectSamples(bytes, catalog, enabled.id, (payload) =>
-    payload.length >= 1 ? payload[0] !== 0 : null);
-  if (enabledSamples.length === 0) return null;
-  let autonomousSamples: StepSample<boolean>[] | null = null;
-  const autonomous = autonomousName ? entryByName(catalog, autonomousName) : undefined;
-  if (autonomous && autonomous.type === 'boolean') {
-    autonomousSamples = collectSamples(bytes, catalog, autonomous.id, (payload) =>
-      payload.length >= 1 ? payload[0] !== 0 : null);
-  } else if (modeName) {
-    const robotMode = entryByName(catalog, modeName);
-    if (robotMode && robotMode.type === 'string') {
-      autonomousSamples = collectSamples(bytes, catalog, robotMode.id, (payload) =>
-        AUTONOMOUS_TEXT.test(new TextDecoder('utf-8', { fatal: false }).decode(payload)));
-    }
-  }
-  if (!autonomousSamples || autonomousSamples.length === 0) return null;
-  // Merge the two step series on the time axis: at any instant the latest
-  // sample of each series applies.
+  if (enabledSamples.length === 0 || autonomousSamples.length === 0) return null;
   const merged: StepSample<{ enabled: boolean; autonomous: boolean }>[] = [];
   let enabledState = enabledSamples[0]!.value;
   let autonomousState = autonomousSamples[0]!.value;
@@ -415,68 +413,143 @@ function booleanPairIntervals(
   return intervals.length > 0 ? intervals : null;
 }
 
-/**
- * AdvantageKit DriverStation table (Enabled + Autonomous/RobotMode), also
- * covering the 2026 WPILib DS logger's flat `DS:enabled`/`DS:autonomous`
- * booleans. Replay logs duplicate everything under RealOutput/.
- */
-function booleanSignalIntervals(bytes: Uint8Array, catalog: WpilogCatalog): WpilogAutoInterval[] | null {
-  const sources: Array<{ enabled: string; autonomous: string; mode?: string; label: string }> = [
-    { enabled: 'DriverStation/Enabled', autonomous: 'DriverStation/Autonomous', mode: 'DriverStation/RobotMode', label: 'DriverStation signals' },
-    { enabled: 'RealOutput/DriverStation/Enabled', autonomous: 'RealOutput/DriverStation/Autonomous', mode: 'RealOutput/DriverStation/RobotMode', label: 'RealOutput/DriverStation signals' },
-    { enabled: 'DS:enabled', autonomous: 'DS:autonomous', label: 'DS:enabled/DS:autonomous' },
-  ];
-  for (const source of sources) {
-    const intervals = booleanPairIntervals(bytes, catalog, source.enabled, source.autonomous, source.mode, source.label);
-    if (intervals) return intervals;
+function opModeIntervalsFromSamples(samples: StepSample<string>[], sourceLabel: string): WpilogAutoInterval[] | null {
+  if (samples.length === 0) return null;
+  // OpMode alone says autonomous, not enabled — these spans are the
+  // honest fallback and the dialog labels the signal source.
+  const intervals: WpilogAutoInterval[] = [];
+  let open: number | null = null;
+  for (const sample of samples) {
+    if (AUTONOMOUS_TEXT.test(sample.value)) {
+      if (open === null) open = sample.timestampUs;
+    } else if (open !== null) {
+      intervals.push({ startUs: open, endUs: sample.timestampUs, source: sourceLabel });
+      open = null;
+    }
   }
-  return null;
+  if (open !== null) {
+    intervals.push({ startUs: open, endUs: samples[samples.length - 1]!.timestampUs, source: sourceLabel });
+  }
+  return intervals.length > 0 ? intervals : null;
 }
 
-function ntOpModeIntervals(bytes: Uint8Array, catalog: WpilogCatalog): WpilogAutoInterval[] | null {
-  for (const name of ['NT:/DriverStation/OpMode', 'DS:opMode']) {
-    const entry = entryByName(catalog, name);
-    if (!entry || entry.type !== 'string') continue;
-    const samples = collectSamples(bytes, catalog, entry.id, (payload) =>
-      new TextDecoder('utf-8', { fatal: false }).decode(payload));
-    if (samples.length === 0) continue;
-    // OpMode alone says autonomous, not enabled — these spans are the
-    // honest fallback and the dialog labels the signal source.
-    const intervals: WpilogAutoInterval[] = [];
-    let open: number | null = null;
-    for (const sample of samples) {
-      if (AUTONOMOUS_TEXT.test(sample.value)) {
-        if (open === null) open = sample.timestampUs;
-      } else if (open !== null) {
-        intervals.push({ startUs: open, endUs: sample.timestampUs, source: `${name} string` });
-        open = null;
+const BOOLEAN_SIGNAL_SOURCES: Array<{ enabled: string; autonomous: string; mode?: string; label: string }> = [
+  { enabled: 'DriverStation/Enabled', autonomous: 'DriverStation/Autonomous', mode: 'DriverStation/RobotMode', label: 'DriverStation signals' },
+  { enabled: 'RealOutput/DriverStation/Enabled', autonomous: 'RealOutput/DriverStation/Autonomous', mode: 'RealOutput/DriverStation/RobotMode', label: 'RealOutput/DriverStation signals' },
+  { enabled: 'DS:enabled', autonomous: 'DS:autonomous', label: 'DS:enabled/DS:autonomous' },
+];
+
+const CONTROL_WORD_NAMES = ['DS:controlWord', 'NT:/DriverStation/ControlWord'] as const;
+const OPMODE_NAMES = ['NT:/DriverStation/OpMode', 'DS:opMode'] as const;
+
+interface AutoSignalPlan {
+  attach(sinks: Map<number, EntrySinkHandler[]>): void;
+  detect(): WpilogAutoInterval[];
+}
+
+/**
+ * Collect the small DS mode/enable step series for every verified signal chain
+ * during a shared scan, then resolve the priority chain from the sorted series.
+ * Signal series are NOT capped by PREVIEW_LIMIT (interval ends use the last
+ * signal timestamp); they hold only decoded step values, never payload bytes.
+ */
+function createAutoSignalPlan(catalog: WpilogCatalog, schemas: WpilogSchemaSet): AutoSignalPlan {
+  const handlers: Array<{ entryId: number; handler: EntrySinkHandler }> = [];
+  const register = (entryId: number, handler: EntrySinkHandler) => {
+    handlers.push({ entryId, handler });
+  };
+
+  const booleanPairs = BOOLEAN_SIGNAL_SOURCES.map((source) => {
+    let enabled: SignalBucket<boolean> | undefined;
+    const enabledEntry = entryByName(catalog, source.enabled);
+    if (enabledEntry && enabledEntry.type === 'boolean') {
+      const pair = createSignalBucket<boolean>(decodeBoolByte);
+      register(enabledEntry.id, pair.handler);
+      enabled = pair.bucket;
+    }
+
+    let autonomous: SignalBucket<boolean> | undefined;
+    const autonomousEntry = source.autonomous ? entryByName(catalog, source.autonomous) : undefined;
+    if (autonomousEntry && autonomousEntry.type === 'boolean') {
+      const pair = createSignalBucket<boolean>(decodeBoolByte);
+      register(autonomousEntry.id, pair.handler);
+      autonomous = pair.bucket;
+    } else if (source.mode) {
+      const robotMode = entryByName(catalog, source.mode);
+      if (robotMode && robotMode.type === 'string') {
+        const pair = createSignalBucket<boolean>(decodeAutoText);
+        register(robotMode.id, pair.handler);
+        autonomous = pair.bucket;
       }
     }
-    if (open !== null) {
-      intervals.push({ startUs: open, endUs: samples[samples.length - 1]!.timestampUs, source: `${name} string` });
-    }
-    if (intervals.length > 0) return intervals;
-  }
-  return null;
+    return { enabled, autonomous, label: source.label };
+  });
+
+  const controlWords = CONTROL_WORD_NAMES.map((name) => {
+    const entry = entryByName(catalog, name);
+    if (!entry || !entry.type.startsWith('struct:')) return undefined;
+    const layout = schemas.layouts.get(entry.type.slice('struct:'.length));
+    if (!layout) return undefined;
+    const pair = createSignalBucket(controlWordSignalDecoder(layout, schemas));
+    register(entry.id, pair.handler);
+    return { bucket: pair.bucket, entryName: entry.name };
+  });
+
+  const opModes = OPMODE_NAMES.map((name) => {
+    const entry = entryByName(catalog, name);
+    if (!entry || entry.type !== 'string') return undefined;
+    const pair = createSignalBucket<string>((payload) => UTF8_DECODER.decode(payload));
+    register(entry.id, pair.handler);
+    return { bucket: pair.bucket, sourceLabel: `${name} string` };
+  });
+
+  return {
+    attach(target) {
+      for (const item of handlers) addEntrySink(target, item.entryId, item.handler);
+    },
+    detect() {
+      for (const pair of booleanPairs) {
+        if (!pair.enabled || !pair.autonomous) continue;
+        const intervals = booleanPairFromSamples(
+          sortedBucketSamples(pair.enabled),
+          sortedBucketSamples(pair.autonomous),
+          pair.label,
+        );
+        if (intervals) return intervals;
+      }
+      for (const cw of controlWords) {
+        if (!cw) continue;
+        const samples = sortedBucketSamples(cw.bucket);
+        if (samples.length === 0) continue;
+        const intervals = booleanIntervals(samples, `control word (${cw.entryName})`);
+        if (intervals.length > 0) return intervals;
+      }
+      for (const op of opModes) {
+        if (!op) continue;
+        const intervals = opModeIntervalsFromSamples(sortedBucketSamples(op.bucket), op.sourceLabel);
+        if (intervals) return intervals;
+      }
+      return [];
+    },
+  };
 }
 
 /**
  * Detect autonomous intervals from verified enable/mode signals, in
  * priority order. Never guesses "the first N seconds are auto" — when no
- * signal exists the caller offers a manual range.
+ * signal exists the caller offers a manual range. Uses one shared container
+ * scan for all candidate signals instead of a scan per signal.
  */
 export function detectAutoIntervals(
   bytes: Uint8Array,
   catalog: WpilogCatalog,
   schemas: WpilogSchemaSet,
 ): WpilogAutoInterval[] {
-  return (
-    booleanSignalIntervals(bytes, catalog) ??
-    controlWordIntervals(bytes, catalog, schemas, 'DS:controlWord') ??
-    controlWordIntervals(bytes, catalog, schemas, 'NT:/DriverStation/ControlWord') ??
-    ntOpModeIntervals(bytes, catalog) ??
-    []
-  );
+  const plan = createAutoSignalPlan(catalog, schemas);
+  const sinks = new Map<number, EntrySinkHandler[]>();
+  plan.attach(sinks);
+  scanEntrySinks(bytes, catalog.header.firstRecordOffset, sinks);
+  return plan.detect();
 }
 
 /* ------------------------------------------------------------------ */
@@ -507,34 +580,134 @@ interface EntryProbe {
   payloadBytes: number;
 }
 
+interface CandidateProbePlan {
+  entry: WpilogEntry;
+  kind: PoseCandidateKind;
+  decode: (payload: Uint8Array) => RecognizedPose | null;
+  elementCountFor: (probe: EntryProbe) => number | null;
+  stamps: Array<{ timestampUs: number; pose: RecognizedPose }>;
+  payloadBytes: number;
+}
+
 /**
- * Decode the head of an entry's records through `decode`; reports the
- * first/middle/last decoded preview pose, how many decoded, and the first
- * payload length seen (array-shape validation).
+ * Pre-filter candidate entries in catalog order exactly as the per-entry loop
+ * did; decoding itself happens later in the shared pass so schemas are ready.
  */
-function probeEntry(
-  bytes: Uint8Array,
-  catalog: WpilogCatalog,
-  entry: WpilogEntry,
-  decode: (payload: Uint8Array) => RecognizedPose | null,
-): EntryProbe {
-  const stamps: Array<{ timestampUs: number; pose: RecognizedPose }> = [];
-  let payloadBytes = 0;
-  scanWpilogRecords(bytes, catalog.header.firstRecordOffset, {
-    onStart: () => undefined,
-    onFinish: () => undefined,
-    onMetadata: () => undefined,
-    onData: (record) => {
-      if (record.entryId !== entry.id) return;
-      if (payloadBytes === 0) payloadBytes = record.payload.length;
-      if (stamps.length >= PREVIEW_LIMIT) return;
-      const pose = decode(record.payload);
-      if (pose) stamps.push({ timestampUs: record.timestampUs, pose });
-    },
-  });
+function createCandidateProbePlans(catalog: WpilogCatalog, schemas: WpilogSchemaSet): CandidateProbePlan[] {
+  const plans: CandidateProbePlan[] = [];
+  const layoutFor = (typeName: string) => schemas.layouts.get(typeName);
+
+  for (const entry of catalog.entries) {
+    if (entry.recordCount === 0) continue;
+    if (/^struct:.+\[\]$/.test(entry.type)) {
+      // Struct arrays: Field2d-style. Element 0 previews; the picker offers
+      // the element index (robot is conventionally first, but the user
+      // confirms — a Pose2d[] is not assumed to be the robot).
+      const elementTypeName = entry.type.slice('struct:'.length, -2);
+      const layout = layoutFor(elementTypeName);
+      if (!layout || layout.sizeBytes <= 0) continue;
+      plans.push({
+        entry,
+        kind: 'struct-pose-array',
+        decode: (payload) => {
+          if (payload.length < layout.sizeBytes) return null;
+          const decoded = decodeStructValue(
+            layout, payload.subarray(0, layout.sizeBytes), (name) => schemas.layouts.get(name));
+          return decoded ? recognizePose(decoded) : null;
+        },
+        elementCountFor: (probe) => probe.decodedCount === 0
+          ? null
+          : Math.max(1, Math.floor(probe.payloadBytes / layout.sizeBytes)),
+        stamps: [],
+        payloadBytes: 0,
+      });
+    } else if (entry.type.startsWith('struct:')) {
+      const shortName = entry.type.slice('struct:'.length);
+      const layout = layoutFor(shortName);
+      if (!layout) continue;
+      plans.push({
+        entry,
+        kind: 'struct-pose',
+        decode: (payload) => {
+          if (payload.length < layout.sizeBytes) return null;
+          const decoded = decodeStructValue(layout, payload, (name) => schemas.layouts.get(name));
+          return decoded ? recognizePose(decoded) : null;
+        },
+        elementCountFor: (probe) => (probe.decodedCount === 0 ? null : 1),
+        stamps: [],
+        payloadBytes: 0,
+      });
+    } else if (entry.type.startsWith('proto:')) {
+      const descriptor = schemas.protos.get(entry.type);
+      if (!descriptor) continue;
+      const fd = parseFileDescriptor(descriptor);
+      if (fd.length === 0) continue;
+      const messageName = entry.type.slice('proto:'.length);
+      plans.push({
+        entry,
+        kind: 'proto-pose',
+        decode: (payload) => {
+          const decoded = decodeProtoPayload(payload, fd, messageName);
+          return decoded ? recognizePose(decoded) : null;
+        },
+        elementCountFor: (probe) => (probe.decodedCount === 0 ? null : 1),
+        stamps: [],
+        payloadBytes: 0,
+      });
+    } else if (entry.type === 'double[]' || entry.type === 'float[]') {
+      // Numeric arrays qualify only with a pose-ish name — never treat an
+      // anonymous three-element array as a pose (CTRE-style odometry
+      // double arrays land here and still need the user's confirmation).
+      const lastSegment = entry.name.split('/').pop() ?? entry.name;
+      if (!NUMERIC_POSE_NAME.test(lastSegment)) continue;
+      plans.push({
+        entry,
+        kind: 'numeric-array',
+        decode: (payload) => {
+          const values = decodePrimitive(entry.type, payload);
+          if (!Array.isArray(values)) return null;
+          const x = numeric(values[0]);
+          const y = numeric(values[1]);
+          if (x === null || y === null) return null;
+          const heading = values.length >= 3 ? numeric(values[2]) : null;
+          return { x, y, headingRad: heading ?? undefined };
+        },
+        elementCountFor: (probe) => {
+          if (probe.decodedCount === 0) return null;
+          const elem = entry.type === 'double[]' ? 8 : 4;
+          if (probe.payloadBytes === 0 || probe.payloadBytes % elem !== 0) return null;
+          const elementCount = probe.payloadBytes / elem;
+          if (elementCount < 2 || elementCount > 3) return null;
+          return elementCount;
+        },
+        stamps: [],
+        payloadBytes: 0,
+      });
+    }
+  }
+  return plans;
+}
+
+function attachCandidateProbes(plans: CandidateProbePlan[], sinks: Map<number, EntrySinkHandler[]>): void {
+  for (const plan of plans) {
+    addEntrySink(sinks, plan.entry.id, (record) => {
+      if (plan.payloadBytes === 0) plan.payloadBytes = record.payload.length;
+      if (plan.stamps.length >= PREVIEW_LIMIT) return;
+      const pose = plan.decode(record.payload);
+      if (pose) plan.stamps.push({ timestampUs: record.timestampUs, pose });
+    });
+  }
+}
+
+/**
+ * Materialize the bounded EntryProbe from the first PREVIEW_LIMIT decoded poses
+ * seen in scan order for one entry: sort by timestamp, pick first / middle / last.
+ */
+function finishCandidateProbe(plan: CandidateProbePlan): EntryProbe {
+  const { stamps, payloadBytes } = plan;
   if (stamps.length === 0) return { preview: [], decodedCount: 0, payloadBytes };
-  stamps.sort((a, b) => a.timestampUs - b.timestampUs);
-  const picks = [stamps[0]!, stamps[Math.floor(stamps.length / 2)]!, stamps[stamps.length - 1]!];
+  const sorted = [...stamps].sort((a, b) => a.timestampUs - b.timestampUs);
+  const picks = [sorted[0]!, sorted[Math.floor(sorted.length / 2)]!, sorted[sorted.length - 1]!];
   return {
     preview: picks.map((sample) => ({
       tS: sample.timestampUs / 1e6,
@@ -561,76 +734,22 @@ export function inspectWpilog(bytes: Uint8Array, fileName: string): WpilogInspec
     warnings.push(`corrupt timestamp at byte ${catalog.scan.stopOffset}: remaining records ignored`);
   }
   const schemas = collectSchemas(catalog, bytes);
-  const candidates: PoseCandidate[] = [];
-  const layoutFor = (typeName: string) => schemas.layouts.get(typeName);
+  const candidatePlans = createCandidateProbePlans(catalog, schemas);
 
-  for (const entry of catalog.entries) {
-    if (entry.recordCount === 0) continue;
-    if (/^struct:.+\[\]$/.test(entry.type)) {
-      // Struct arrays: Field2d-style. Element 0 previews; the picker offers
-      // the element index (robot is conventionally first, but the user
-      // confirms — a Pose2d[] is not assumed to be the robot).
-      const elementTypeName = entry.type.slice('struct:'.length, -2);
-      const layout = layoutFor(elementTypeName);
-      if (!layout || layout.sizeBytes <= 0) continue;
-      const decode = (payload: Uint8Array): RecognizedPose | null => {
-        if (payload.length < layout.sizeBytes) return null;
-        const decoded = decodeStructValue(
-          layout, payload.subarray(0, layout.sizeBytes), (name) => schemas.layouts.get(name));
-        return decoded ? recognizePose(decoded) : null;
-      };
-      const probe = probeEntry(bytes, catalog, entry, decode);
-      if (probe.decodedCount === 0) continue;
-      const elementCount = Math.max(1, Math.floor(probe.payloadBytes / layout.sizeBytes));
-      pushCandidate(candidates, entry, 'struct-pose-array', probe, elementCount);
-    } else if (entry.type.startsWith('struct:')) {
-      const shortName = entry.type.slice('struct:'.length);
-      const layout = layoutFor(shortName);
-      if (!layout) continue;
-      const decode = (payload: Uint8Array): RecognizedPose | null => {
-        if (payload.length < layout.sizeBytes) return null;
-        const decoded = decodeStructValue(layout, payload, (name) => schemas.layouts.get(name));
-        return decoded ? recognizePose(decoded) : null;
-      };
-      const probe = probeEntry(bytes, catalog, entry, decode);
-      if (probe.decodedCount === 0) continue;
-      pushCandidate(candidates, entry, 'struct-pose', probe, 1);
-    } else if (entry.type.startsWith('proto:')) {
-      const descriptor = schemas.protos.get(entry.type);
-      if (!descriptor) continue;
-      const fd = parseFileDescriptor(descriptor);
-      if (fd.length === 0) continue;
-      const messageName = entry.type.slice('proto:'.length);
-      const decode = (payload: Uint8Array): RecognizedPose | null => {
-        const decoded = decodeProtoPayload(payload, fd, messageName);
-        return decoded ? recognizePose(decoded) : null;
-      };
-      const probe = probeEntry(bytes, catalog, entry, decode);
-      if (probe.decodedCount === 0) continue;
-      pushCandidate(candidates, entry, 'proto-pose', probe, 1);
-    } else if (entry.type === 'double[]' || entry.type === 'float[]') {
-      // Numeric arrays qualify only with a pose-ish name — never treat an
-      // anonymous three-element array as a pose (CTRE-style odometry
-      // double arrays land here and still need the user's confirmation).
-      const lastSegment = entry.name.split('/').pop() ?? entry.name;
-      if (!NUMERIC_POSE_NAME.test(lastSegment)) continue;
-      const decode = (payload: Uint8Array): RecognizedPose | null => {
-        const values = decodePrimitive(entry.type, payload);
-        if (!Array.isArray(values)) return null;
-        const x = numeric(values[0]);
-        const y = numeric(values[1]);
-        if (x === null || y === null) return null;
-        const heading = values.length >= 3 ? numeric(values[2]) : null;
-        return { x, y, headingRad: heading ?? undefined };
-      };
-      const probe = probeEntry(bytes, catalog, entry, decode);
-      if (probe.decodedCount === 0) continue;
-      const elem = entry.type === 'double[]' ? 8 : 4;
-      if (probe.payloadBytes === 0 || probe.payloadBytes % elem !== 0) continue;
-      const elementCount = probe.payloadBytes / elem;
-      if (elementCount < 2 || elementCount > 3) continue; // [x,y] / [x,y,θ] only
-      pushCandidate(candidates, entry, 'numeric-array', probe, elementCount);
-    }
+  // One bounded shared scan serves every candidate preview and every auto
+  // signal chain — total inspect passes never grow with candidate count.
+  const sinks = new Map<number, EntrySinkHandler[]>();
+  attachCandidateProbes(candidatePlans, sinks);
+  const autoPlan = createAutoSignalPlan(catalog, schemas);
+  autoPlan.attach(sinks);
+  scanEntrySinks(bytes, catalog.header.firstRecordOffset, sinks);
+
+  const candidates: PoseCandidate[] = [];
+  for (const plan of candidatePlans) {
+    const probe = finishCandidateProbe(plan);
+    const elementCount = plan.elementCountFor(probe);
+    if (elementCount === null) continue;
+    pushCandidate(candidates, plan.entry, plan.kind, probe, elementCount);
   }
 
   for (const candidate of candidates) {
@@ -645,7 +764,7 @@ export function inspectWpilog(bytes: Uint8Array, fileName: string): WpilogInspec
   }
   candidates.sort((a, b) => b.score - a.score || a.entryName.localeCompare(b.entryName));
 
-  const autoIntervals = detectAutoIntervals(bytes, catalog, schemas);
+  const autoIntervals = autoPlan.detect();
   let firstTimestampUs = Number.POSITIVE_INFINITY;
   let lastTimestampUs = 0;
   for (const entry of catalog.entries) {

@@ -126,6 +126,9 @@ describe('menu spec', () => {
     expect(speeds.items?.find((e) => e.id === 'speed-0_5')?.checked).toBe(true);
     const ranges = playback.items.find((e) => e.label === 'Playback range')!;
     expect(ranges.items?.find((e) => e.id === 'range-full')?.checked).toBe(true);
+    expect(playback.items.find((e) => e.id === 'jump-first-issue')?.enabled).toBe(true);
+    expect(find(buildMenuSpec(ctx({ hasIssues: false })), 'Playback')!.items.find((e) => e.id === 'jump-first-issue')?.enabled).toBe(false);
+    expect(find(buildMenuSpec(ctx({ robotsCount: 0, hasIssues: true })), 'Playback')!.items.find((e) => e.id === 'jump-first-issue')?.enabled).toBe(false);
   });
 
   it('labels follow the state: Play/Pause, Show/Hide team, heatmap', () => {

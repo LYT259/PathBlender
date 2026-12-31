@@ -11,9 +11,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { REBUILT_2026, DEFAULT_GEOMETRY, makeSession, serializeSession, type SessionTrajectory } from '@pathblender/core';
 import { App } from '../src/App';
 import { confirmAllianceChoice } from './alliance-confirm';
-import { saveText } from '../src/download';
+import { saveBytes, saveText } from '../src/download';
+import { inflateEntry, readZipDirectory } from '../src/zip';
 
-vi.mock('../src/download', () => ({ saveText: vi.fn(), copyText: vi.fn() }));
+vi.mock('../src/download', () => ({ saveText: vi.fn(), copyText: vi.fn(), saveBytes: vi.fn(async () => true) }));
 vi.mock('../src/components/FieldCanvas', async () => {
   const { forwardRef } = await import('react');
   return { FieldCanvas: forwardRef((_props: { robots: SessionTrajectory[] }, _ref) => <div data-testid="field-2d">{JSON.stringify(_props.robots)}</div>) };
@@ -24,6 +25,7 @@ vi.mock('../src/components/FieldCanvas3D', async () => {
 });
 
 const raw = readFileSync(resolve(__dirname, '../../../samples/ghostauto/straight_run.ghostauto'), 'utf8');
+const rawStop = readFileSync(resolve(__dirname, '../../../samples/ghostauto/stop_and_score.ghostauto'), 'utf8');
 const drop = (files: File[]) => fireEvent.drop(window, { dataTransfer: { files } });
 const fieldRobots = (): SessionTrajectory[] => JSON.parse(screen.getByTestId('field-2d').textContent!);
 const rows = () => [...document.querySelectorAll('.robot-library-row')] as HTMLElement[];
@@ -240,5 +242,174 @@ describe('always-visible mirror button (2026-10-05)', () => {
     expect(mirrorButton(rows()[1]!)).toHaveAttribute('aria-pressed', 'false');
     // The restored flag drives the same derivation: the pose is reflected.
     expect(fieldRobots()[0]!.trajectory.samples[0]!.y).toBeCloseTo(REBUILT_2026.widthM - 2, 10);
+  });
+
+  it('reproduces and fixes #455 across manual save, autosave recovery, consecutive saves, un-mirror, red alliance, and solution package ZIP', async () => {
+    const view1 = render(<App />);
+    drop([
+      new File([raw], 'straight_run.ghostauto'),
+      new File([rawStop], 'stop_and_score.ghostauto'),
+    ]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    // Initial 0001 × 0002 collision at 3.84–5.32 s.
+    await waitFor(() => {
+      const items = [...document.querySelectorAll('.conflict-panel .conflict-item')].map((el) => el.textContent ?? '');
+      expect(items.some((t) => /0001\s*×\s*0002/.test(t) && /3\.84–5\.32 s/.test(t))).toBe(true);
+    });
+    const originalY0 = fieldRobots()[0]!.trajectory.samples[0]!.y;
+
+    // Mirror 0001: collision disappears, button pressed, pose reflected once.
+    fireEvent.click(mirrorButton(rows()[0]!));
+    await waitFor(() => {
+      expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+      expect(fieldRobots()[0]!.trajectory.samples[0]!.y).toBeCloseTo(REBUILT_2026.widthM - originalY0, 10);
+      expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    });
+    const mirroredSamples0 = fieldRobots()[0]!.trajectory.samples;
+    const unmirroredSamples1 = fieldRobots()[1]!.trajectory.samples;
+
+    // Verify autosave stored un-mirrored source samples + mirrored flag.
+    const autosavedRaw = JSON.parse(localStorage.getItem('pb.autosave.v1')!);
+    expect(autosavedRaw.robots[0].mirrored).toBe(true);
+    expect(autosavedRaw.robots[0].samples[0].y).toBeCloseTo(originalY0, 10);
+    expect(autosavedRaw.robots[1].mirrored).toBeUndefined();
+
+    // Manual save (⌘S): stored .pb carries un-mirrored samples + mirrored flag.
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    const saved1 = vi.mocked(saveText).mock.calls.at(-1)![2];
+    const saved1Obj = JSON.parse(saved1);
+    expect(saved1Obj.robots[0].mirrored).toBe(true);
+    expect(saved1Obj.robots[0].samples[0].y).toBeCloseTo(originalY0, 10);
+
+    // Export Solution Package ZIP through real App wiring (stub Image + canvas.toBlob so jsdom resolves immediately).
+    const OrigImage = globalThis.Image;
+    globalThis.Image = class StubImage {
+      onerror: (() => void) | null = null;
+      set src(_v: string) { queueMicrotask(() => this.onerror?.()); }
+    } as unknown as typeof Image;
+    const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb) => {
+      cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }));
+    });
+    let zipBytes: Uint8Array;
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'File', exact: true }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Export Solution Package…', exact: true }));
+      await waitFor(() => expect(saveBytes).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      zipBytes = vi.mocked(saveBytes).mock.calls[0]![2];
+    } finally {
+      toBlobSpy.mockRestore();
+      globalThis.Image = OrigImage;
+    }
+
+    const zipDir = readZipDirectory(zipBytes);
+    const readme = new TextDecoder().decode(await inflateEntry(zipDir.find((e) => e.name === 'README.md')!));
+    expect(readme).toContain('Collision intervals 碰撞区间: 0');
+    const fullPbText = new TextDecoder().decode(await inflateEntry(zipDir.find((e) => e.name === '完整方案.pb')!));
+    const team0001PbText = new TextDecoder().decode(await inflateEntry(zipDir.find((e) => e.name === '各队方案/0001.pb')!));
+    const orig0001Bytes = await inflateEntry(zipDir.find((e) => e.name === '原始导入文件/0001/straight_run.ghostauto')!);
+    const orig0002Bytes = await inflateEntry(zipDir.find((e) => e.name === '原始导入文件/0002/stop_and_score.ghostauto')!);
+    expect(new TextDecoder().decode(orig0001Bytes)).toBe(raw);
+    expect(new TextDecoder().decode(orig0002Bytes)).toBe(rawStop);
+
+    // 1) Autosave recovery: unmount and remount fresh App with localStorage intact.
+    view1.unmount();
+    const viewAuto = render(<App />);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(mirrorButton(rows()[1]!)).toHaveAttribute('aria-pressed', 'false');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(mirroredSamples0);
+    expect(fieldRobots()[1]!.trajectory.samples).toEqual(unmirroredSamples1);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    viewAuto.unmount();
+
+    // 2) Reopen saved1 in clean environment, then save a second time and reopen again.
+    localStorage.clear();
+    const viewReopen1 = render(<App />);
+    drop([new File([saved1], 'mirrored-1.pb')]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(mirroredSamples0);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    const saved2 = vi.mocked(saveText).mock.calls.at(-1)![2];
+    expect(JSON.parse(saved2).robots[0].samples[0].y).toBeCloseTo(originalY0, 10);
+    viewReopen1.unmount();
+
+    localStorage.clear();
+    const viewReopen2 = render(<App />);
+    drop([new File([saved2], 'mirrored-2.pb')]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(mirroredSamples0);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+
+    // Un-mirror after double roundtrip restores original collision & exact poses.
+    fireEvent.click(mirrorButton(rows()[0]!));
+    await waitFor(() => {
+      expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'false');
+      expect(fieldRobots()[0]!.trajectory.samples[0]!.y).toBeCloseTo(originalY0, 10);
+      const items = [...document.querySelectorAll('.conflict-panel .conflict-item')].map((el) => el.textContent ?? '');
+      expect(items.some((t) => /0001\s*×\s*0002/.test(t) && /3\.84–5\.32 s/.test(t))).toBe(true);
+    });
+    viewReopen2.unmount();
+
+    // 3) Reopen ZIP 完整方案.pb and solo 各队方案/0001.pb in clean environments.
+    localStorage.clear();
+    const viewZipFull = render(<App />);
+    drop([new File([fullPbText], '完整方案.pb')]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(mirroredSamples0);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    viewZipFull.unmount();
+
+    localStorage.clear();
+    const viewZipSolo = render(<App />);
+    drop([new File([team0001PbText], '0001.pb')]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(1));
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(mirroredSamples0);
+    viewZipSolo.unmount();
+
+    // 4) Red alliance + mirror roundtrip through manual save and autosave.
+    localStorage.clear();
+    const viewRed1 = render(<App />);
+    drop([
+      new File([raw], 'straight_run.ghostauto'),
+      new File([rawStop], 'stop_and_score.ghostauto'),
+    ]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    fireEvent.click(within(screen.getByRole('group', { name: 'alliance' })).getByRole('button', { name: 'Red', exact: true }));
+    fireEvent.click(mirrorButton(rows()[0]!));
+    await waitFor(() => {
+      expect(fieldRobots()[0]!.trajectory.alliance).toBe('red');
+      expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+      expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    });
+    const redMirroredSamples0 = fieldRobots()[0]!.trajectory.samples;
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    const redSaved = vi.mocked(saveText).mock.calls.at(-1)![2];
+    viewRed1.unmount();
+
+    // Autosave recovery in Red alliance.
+    const viewRedAuto = render(<App />);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(within(screen.getByRole('group', { name: 'alliance' })).getByRole('button', { name: 'Red', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(redMirroredSamples0);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    viewRedAuto.unmount();
+
+    // Manual save reopen in Red alliance.
+    localStorage.clear();
+    const viewRedReopen = render(<App />);
+    drop([new File([redSaved], 'red-mirrored.pb')]);
+    await waitFor(() => expect(fieldRobots()).toHaveLength(2));
+    expect(within(screen.getByRole('group', { name: 'alliance' })).getByRole('button', { name: 'Red', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    expect(mirrorButton(rows()[0]!)).toHaveAttribute('aria-pressed', 'true');
+    expect(fieldRobots()[0]!.trajectory.samples).toEqual(redMirroredSamples0);
+    expect(document.querySelectorAll('.conflict-panel .conflict-item')).toHaveLength(0);
+    viewRedReopen.unmount();
   });
 });

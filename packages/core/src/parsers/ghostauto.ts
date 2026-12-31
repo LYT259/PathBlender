@@ -6,6 +6,8 @@
  *   holonomic, moduleLocations[{x,y}], states[{t,x,y,rotation,vx,vy,omega,
  *   moduleStates[]}] }. All fields have defaults in the fork's fromJson —
  * we are at least as forgiving. Bumper geometry ships with the file.
+ * `holonomic` is kept when the file states it as a boolean (#480); the fork
+ * defaults a missing flag to true, which stays "unknown" here.
  */
 
 import type {
@@ -98,5 +100,10 @@ export function parseGhostAuto(text: string, fileName: string): Trajectory {
     moduleLocations,
     events: [],
     warnings,
+    // The drive the file states is kept as stated (#480), so a re-export does
+    // not turn a differential robot into a Swerve one. The fork defaults a
+    // missing flag to true; here "absent" stays unknown (the field is left
+    // off) rather than assumed.
+    ...(typeof root.holonomic === 'boolean' ? { holonomic: root.holonomic } : {}),
   };
 }

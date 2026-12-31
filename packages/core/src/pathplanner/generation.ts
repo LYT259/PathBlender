@@ -105,11 +105,19 @@ export function generateTrajectory(
 
   reverseAccelPass(states, config);
 
-  // Time integration + event timestamps.
-  const events: { name: string; t: number; pos: number }[] = [];
-  for (const marker of path.eventMarkers) {
-    events.push({ name: marker.name, t: 0, pos: marker.waypointRelativePos });
-  }
+  // Time integration + event timestamps. Upstream PathPlannerPath sorts
+  // eventMarkers by position (stable sort) and PathPlannerTrajectory drains
+  // position events in ascending position order; resolve on a sorted copy so
+  // unsorted JSON never misassigns timestamps and input order is untouched.
+  const resolvedMarkers: { name: string; pos: number; t: number; commandNames: string[] }[] = path.eventMarkers
+    .map((marker, index) => ({ marker, index }))
+    .sort((a, b) => (a.marker.waypointRelativePos - b.marker.waypointRelativePos) || (a.index - b.index))
+    .map(({ marker }) => ({
+      name: marker.name,
+      pos: marker.waypointRelativePos,
+      t: 0,
+      commandNames: marker.commandNames ?? [],
+    }));
   let eventCursor = 0;
 
   for (let i = 1; i < states.length; i++) {
@@ -124,18 +132,33 @@ export function generateTrajectory(
       state.timeSeconds = prev.timeSeconds + (2 * state.deltaPos) / sumV;
     }
     while (
-      eventCursor < events.length &&
-      Math.abs((events[eventCursor] as { pos: number }).pos - prev.waypointPos) <=
-        Math.abs((events[eventCursor] as { pos: number }).pos - state.waypointPos)
+      eventCursor < resolvedMarkers.length &&
+      Math.abs((resolvedMarkers[eventCursor] as { pos: number }).pos - prev.waypointPos) <=
+        Math.abs((resolvedMarkers[eventCursor] as { pos: number }).pos - state.waypointPos)
     ) {
-      const e = events[eventCursor] as { name: string; t: number };
+      const e = resolvedMarkers[eventCursor] as { name: string; t: number };
       e.t = prev.timeSeconds;
       eventCursor++;
     }
   }
-  while (eventCursor < events.length) {
-    (events[eventCursor] as { t: number }).t = last.timeSeconds;
+  while (eventCursor < resolvedMarkers.length) {
+    (resolvedMarkers[eventCursor] as { t: number }).t = last.timeSeconds;
     eventCursor++;
+  }
+
+  // Outer trigger label at its resolved position time; named commands inside
+  // marker.command are scheduled concurrently at that trigger time upstream
+  // (EventScheduler), so they share the trigger timestamp with unknown
+  // duration and never shift driving time. Identical (name, t) pairs dedupe.
+  const events: { name: string; t: number }[] = [];
+  const seenEventKeys = new Set<string>();
+  for (const resolved of resolvedMarkers) {
+    for (const name of [resolved.name, ...resolved.commandNames]) {
+      const key = `${name}\u0000${resolved.t}`;
+      if (seenEventKeys.has(key)) continue;
+      seenEventKeys.add(key);
+      events.push({ name, t: resolved.t });
+    }
   }
 
   const samples: TrajectorySample[] = states.map((s) => ({
@@ -150,7 +173,7 @@ export function generateTrajectory(
 
   return {
     samples,
-    events: events.map(({ name, t }) => ({ name, t })),
+    events,
     totalTimeS: last.timeSeconds,
   };
 }

@@ -35,24 +35,32 @@ export function createGroundTrail(robot: SessionTrajectory, cx: number, cy: numb
         splitAtGaps3d(segment.trajectory.samples, segment.trajectory.gaps)
           .map((samples) => ({ samples, offsetS: segment.startS })))
     : splitAtGaps3d(robot.trajectory.samples, robot.trajectory.gaps).map((samples) => ({ samples, offsetS: 0 }));
-  const data = segments.reduce<{ positions: number[]; times: number[] }>(
-    (merged, segment) => {
-      const part = groundTrailData(segment.samples);
-      for (let i = 0; i < part.times.length; i++) part.times[i] = part.times[i]! + segment.offsetS;
-      merged.positions.push(...part.positions);
-      merged.times.push(...part.times);
-      return merged;
-    },
-    { positions: [], times: [] },
-  );
-  const positions = new Float32Array(data.times.length * 3);
-  for (let i = 0; i < data.times.length; i++) {
-    const p = worldToRenderVec3(data.positions[i * 2]!, data.positions[i * 2 + 1]!, TRAIL_HEIGHT_M, cx, cy);
-    positions.set([p.x, p.y, p.z], i * 3);
+  const parts = segments.map((segment) => ({
+    part: groundTrailData(segment.samples),
+    offsetS: segment.offsetS,
+  }));
+  let totalVertices = 0;
+  for (const { part } of parts) totalVertices += part.times.length;
+
+  const positions = new Float32Array(totalVertices * 3);
+  const times = new Float32Array(totalVertices);
+  let vertexOffset = 0;
+  for (const { part, offsetS } of parts) {
+    const count = part.times.length;
+    for (let i = 0; i < count; i++) {
+      const p = worldToRenderVec3(part.positions[i * 2]!, part.positions[i * 2 + 1]!, TRAIL_HEIGHT_M, cx, cy);
+      const dst = (vertexOffset + i) * 3;
+      positions[dst] = p.x;
+      positions[dst + 1] = p.y;
+      positions[dst + 2] = p.z;
+      times[vertexOffset + i] = part.times[i]! + offsetS;
+    }
+    vertexOffset += count;
   }
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('trailTime', new THREE.Float32BufferAttribute(data.times, 1));
+  geometry.setAttribute('trailTime', new THREE.BufferAttribute(times, 1));
   const material = new THREE.ShaderMaterial({
     // Full route from the start: nothing is ever past the cutoff (user
       // request 2026-10-04 — the tape no longer grows with the clock).

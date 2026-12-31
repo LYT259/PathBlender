@@ -19,6 +19,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 mod ble;
 mod hoot;
+mod update_support;
 
 const PREFS_WINDOW: &str = "prefs";
 
@@ -107,53 +108,73 @@ struct UpdateMeta {
     version: String,
 }
 
+/// Report whether this installation supports in-app self-updates (#457).
+/// Linux DEB/RPM installations return `supported: false` with the package
+/// format and Releases URL so the UI can disable AppImage downloads up front.
+#[tauri::command]
+fn get_update_support() -> update_support::InAppUpdateSupport {
+    update_support::current_in_app_update_support()
+}
+
 /// Check the selected channel's feed. Ok(None) = feed reached and the app is
-/// current; Err = feed unreachable (offline / no release assets yet) — the
-/// UI maps that to an honest failure toast, never to "up to date".
+/// current; Err = feed unreachable (offline / no release assets yet) or
+/// unsupported package format (Linux DEB/RPM) — the UI maps each explicitly,
+/// never lying an error away as "up to date".
 #[tauri::command]
 async fn check_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
     channel: String,
 ) -> Result<Option<UpdateMeta>, String> {
-    let feed = if channel == "beta" { FEED_BETA } else { FEED_STABLE };
-    let url = tauri::Url::parse(feed).map_err(|e| e.to_string())?;
-    let updater = app
-        .updater_builder()
-        .endpoints(vec![url])
-        .map_err(|e| e.to_string())?
-        .build()
-        .map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
-    let meta = update.as_ref().map(|u| UpdateMeta {
-        version: u.version.clone(),
-    });
-    // Scoped so the guard never survives across the async fn's await points
-    // (the command future must stay Send).
-    *pending.0.lock().map_err(|e| e.to_string())? = update;
-    Ok(meta)
+    let support = update_support::current_in_app_update_support();
+    update_support::check_update_with_policy(
+        &support,
+        &pending.0,
+        move || async move {
+            let feed = if channel == "beta" { FEED_BETA } else { FEED_STABLE };
+            let url = tauri::Url::parse(feed).map_err(|e| e.to_string())?;
+            let updater = app
+                .updater_builder()
+                .endpoints(vec![url])
+                .map_err(|e| e.to_string())?
+                .build()
+                .map_err(|e| e.to_string())?;
+            updater.check().await.map_err(|e| e.to_string())
+        },
+        |u| UpdateMeta {
+            version: u.version.clone(),
+        },
+    )
+    .await
 }
 
-/// Download and install the update found by `check_update`. The session
-/// guard is checked BEFORE the pending update is taken: everything after
-/// that point may be interrupted by the Windows installer, so this is the
-/// last controllable moment. The webview relaunches afterwards; on Windows
-/// the NSIS installer exits the app itself, so callers must treat install
-/// as the last reliable step.
+/// Download and install the update found by `check_update`. Linux DEB/RPM
+/// installations refuse before taking any pending update (defense-in-depth
+/// against stale stashed updates); on supported platforms the session guard is
+/// checked BEFORE the pending update is taken: everything after that point may
+/// be interrupted by the Windows installer, so this is the last controllable
+/// moment. The webview relaunches afterwards; on Windows the NSIS installer
+/// exits the app itself, so callers must treat install as the last reliable
+/// step.
 #[tauri::command]
 async fn install_update(
     pending: State<'_, PendingUpdate>,
     guard: State<'_, UpdateSessionGuard>,
 ) -> Result<(), String> {
-    let update = {
-        let mut pending = pending.0.lock().map_err(|e| e.to_string())?;
-        gate_then_take(guard.0.load(Ordering::SeqCst), &mut *pending)?
-    };
-    update
-        .download_and_install(|_chunk, _total| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let support = update_support::current_in_app_update_support();
+    update_support::install_update_with_policy(
+        &support,
+        guard.0.load(Ordering::SeqCst),
+        &pending.0,
+        gate_then_take,
+        |update| async move {
+            update
+                .download_and_install(|_chunk, _total| {}, || {})
+                .await
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
 }
 
 /**
@@ -203,6 +224,31 @@ struct MenuItemIn {
 
 /// Ids the shell handles itself and never forwards to the page.
 const SHELL_OWNED_IDS: [&str; 2] = ["preferences", "import"];
+
+/// Native "File ▸ Import files" dialog filter (#461). Includes Choreo `.chor`
+/// robot profile files alongside every trajectory, log, and JSON settings
+/// format the import pipeline handles; saved `.pb` sessions stay on their
+/// dedicated "Open saved session" entry.
+pub(crate) const IMPORT_FILE_FILTER_NAME: &str = "Autonomous paths & sessions";
+pub(crate) const IMPORT_FILE_FILTER_EXTENSIONS: [&str; 8] = [
+    "traj",
+    "ghostauto",
+    "path",
+    "auto",
+    "chor",
+    "wpilog",
+    "hoot",
+    "json",
+];
+
+#[cfg(test)]
+fn matches_import_dialog_extension(ext: &str) -> bool {
+    let trimmed = ext.trim_start_matches('.');
+    !trimmed.is_empty()
+        && IMPORT_FILE_FILTER_EXTENSIONS
+            .iter()
+            .any(|allowed| trimmed.eq_ignore_ascii_case(allowed))
+}
 
 /// Last dock artwork the web side pushed through set_dock_icon (bundled
 /// resource name + resolved darkness). The About panel reads it so its icon
@@ -738,6 +784,7 @@ pub fn run() {
             open_external,
             set_dock_icon,
             set_window_background_movable,
+            get_update_support,
             check_update,
             install_update,
             hoot::hoot_status,
@@ -815,10 +862,7 @@ pub fn run() {
                         if let Some(paths) = handle
                             .dialog()
                             .file()
-                            .add_filter(
-                                "Autonomous paths & sessions",
-                                &["traj", "ghostauto", "path", "auto", "wpilog", "hoot", "json"],
-                            )
+                            .add_filter(IMPORT_FILE_FILTER_NAME, &IMPORT_FILE_FILTER_EXTENSIONS)
                             .blocking_pick_files()
                         {
                             let pairs =
@@ -897,9 +941,12 @@ async fn save_file(
 #[cfg(test)]
 mod tests {
     use super::{
-        dock_icon_resource, gate_then_take, is_allowed_external_url, UPDATE_BLOCKED_ERR,
-        UPDATE_SESSION_DIRTY_DEFAULT,
+        dock_icon_resource, gate_then_take, is_allowed_external_url,
+        matches_import_dialog_extension, read_open_pairs, IMPORT_FILE_FILTER_EXTENSIONS,
+        IMPORT_FILE_FILTER_NAME, UPDATE_BLOCKED_ERR, UPDATE_SESSION_DIRTY_DEFAULT,
     };
+    use base64::Engine as _;
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The whitelist is the whole contract: every (style, dark) pair maps to
@@ -973,5 +1020,58 @@ mod tests {
     fn guard_defaults_to_blocked() {
         assert!(UPDATE_SESSION_DIRTY_DEFAULT);
         assert!(AtomicBool::new(UPDATE_SESSION_DIRTY_DEFAULT).load(Ordering::SeqCst));
+    }
+
+    /// #461: Native "Import files" filter must expose Choreo `.chor` alongside
+    /// every existing route/log/profile extension while keeping `.pb` on the
+    /// dedicated "Open saved session" entry.
+    #[test]
+    fn import_file_filter_includes_chor_and_keeps_existing_formats() {
+        assert_eq!(IMPORT_FILE_FILTER_NAME, "Autonomous paths & sessions");
+        let unique: HashSet<&str> = IMPORT_FILE_FILTER_EXTENSIONS.iter().copied().collect();
+        assert_eq!(unique.len(), IMPORT_FILE_FILTER_EXTENSIONS.len());
+        for ext in ["traj", "ghostauto", "path", "auto", "chor", "wpilog", "hoot", "json"] {
+            assert!(
+                IMPORT_FILE_FILTER_EXTENSIONS.contains(&ext),
+                "missing expected extension: {ext}"
+            );
+            assert!(!ext.starts_with('.'));
+            assert_eq!(ext, ext.to_ascii_lowercase());
+        }
+        assert!(!IMPORT_FILE_FILTER_EXTENSIONS.contains(&"pb"));
+        assert!(matches_import_dialog_extension("chor"));
+        assert!(matches_import_dialog_extension("CHOR"));
+        assert!(matches_import_dialog_extension(".Chor"));
+        assert!(matches_import_dialog_extension("TRAJ"));
+        assert!(matches_import_dialog_extension("Json"));
+        assert!(!matches_import_dialog_extension("pb"));
+        assert!(!matches_import_dialog_extension("txt"));
+        assert!(!matches_import_dialog_extension(""));
+    }
+
+    /// #461: Native picker bridge reads `.chor` / `.CHOR` files verbatim so the
+    /// webview's `pb-open-files` handler can route them into profile parsing.
+    #[test]
+    fn read_open_pairs_reads_chor_files_case_insensitively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lower = dir.path().join("choreo.chor");
+        let upper = dir.path().join("ROBOT.CHOR");
+        let payload_lower = r#"{"name":"choreo","type":"Swerve","config":{}}"#;
+        let payload_upper = r#"{"name":"ROBOT","type":"Differential","config":{}}"#;
+        std::fs::write(&lower, payload_lower).expect("write lower");
+        std::fs::write(&upper, payload_upper).expect("write upper");
+
+        let pairs = read_open_pairs([lower, upper]);
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].0, "choreo.chor");
+        assert_eq!(pairs[1].0, "ROBOT.CHOR");
+        let decoded_lower = base64::engine::general_purpose::STANDARD
+            .decode(&pairs[0].1)
+            .expect("decode lower");
+        let decoded_upper = base64::engine::general_purpose::STANDARD
+            .decode(&pairs[1].1)
+            .expect("decode upper");
+        assert_eq!(String::from_utf8(decoded_lower).unwrap(), payload_lower);
+        assert_eq!(String::from_utf8(decoded_upper).unwrap(), payload_upper);
     }
 }

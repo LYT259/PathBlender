@@ -779,6 +779,17 @@ export function applyAllianceChange(
  * construction). An involution: mirroring twice restores the samples
  * bit-for-bit apart from floating-point identity of the arithmetic
  * `widthM − (widthM − y) === y` on IEEE doubles.
+ *
+ * The robot itself is reflected too (#473). A body point at robot-frame
+ * (lx, ly) under pose (x, y, θ) sits at p + R(θ)·(lx, ly); the reflection of
+ * that world point, under the reflected pose (x, W − y, −θ), is carried by
+ * (lx, −ly). So every robot-frame y flips sign and x survives: the
+ * bumper-box center offset (`geometry.offsetY` — the box collision, field
+ * bounds and both painters read) and each module location's y, in place,
+ * slot for slot. Symmetric bodies (offset 0, symmetric layouts) are
+ * unchanged by construction, and +0 never becomes −0. Derived copy only:
+ * the trajectory's geometry is typically the applied profile's own object,
+ * so it is never written to.
  */
 export function mirrorAcrossLongAxis(traj: Trajectory, field: FieldPackage): Trajectory {
   const samples = traj.samples.map((s) => ({
@@ -788,5 +799,9 @@ export function mirrorAcrossLongAxis(traj: Trajectory, field: FieldPackage): Tra
     vy: -s.vy,
     omega: -s.omega,
   }));
-  return { ...traj, samples };
+  const g = traj.geometry;
+  const geometry = g.offsetY === 0 ? g : { ...g, offsetY: -g.offsetY };
+  const moduleLocations = traj.moduleLocations.map((m) =>
+    m.y === 0 ? m : { x: m.x, y: -m.y });
+  return { ...traj, samples, geometry, moduleLocations };
 }

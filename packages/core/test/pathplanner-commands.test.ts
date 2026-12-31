@@ -39,7 +39,13 @@ const constrainedText = read('../../pathplanner/constrained_pointing.path');
 const settings = JSON.parse(read('settings.json')) as Record<string, unknown>;
 
 const resolveReferencePaths = (name: string): string | undefined =>
-  name === 'Pickup' ? pickupText : name === 'Score' ? scoreText : undefined;
+  name === 'Pickup'
+    ? pickupText
+    : name === 'Score'
+      ? scoreText
+      : name === 'Constrained'
+        ? constrainedText
+        : undefined;
 
 const command = (type: string, data: Record<string, unknown>) => ({ type, data });
 const path = (pathName: string) => command('path', { pathName });
@@ -60,7 +66,10 @@ const generateSynthetic = (root: unknown) =>
   generateAutoTrajectory(parseSynthetic(root), makeRobotConfig());
 const standaloneDuration = (name: string, config = makeRobotConfig()) =>
   trajectoryDuration(generateTrajectory(
-    parsePathJson(name === 'Pickup' ? pickupText : scoreText, `${name}.path`),
+    parsePathJson(
+      name === 'Pickup' ? pickupText : name === 'Constrained' ? constrainedText : scoreText,
+      `${name}.path`,
+    ),
     config,
   ).samples);
 
@@ -85,13 +94,30 @@ describe('synthetic sequential path and wait planning', () => {
       plannedPathS: expectedPathS,
       declaredWaitS: 0.5,
       unknownNamedCommands: [],
+      unknownEventCommands: ['marker1', 'marker2'],
+      approximatedGroups: [],
+      unsupportedCommandTypes: [],
+      missingPathNames: [],
+      isFullyResolved: false, // Pickup/Score carry unknown-duration marker commands (#451)
+    });
+    expect(generated.timing.previewDurationS).toBeCloseTo(expectedPathS + 0.5, 9);
+    expect(trajectoryDuration(generated.samples)).toBe(generated.timing.previewDurationS);
+    expect(generated.warnings).toContain(
+      'event marker commands run in unknown time — not counted in the timeline',
+    );
+
+    // Without marker commands on the referenced path, pure path + wait is fully resolved.
+    const markerFree = generateSynthetic(group('sequential', path('Constrained'), wait(0.5)));
+    expect(markerFree.timing).toMatchObject({
+      declaredWaitS: 0.5,
+      unknownNamedCommands: [],
+      unknownEventCommands: [],
       approximatedGroups: [],
       unsupportedCommandTypes: [],
       missingPathNames: [],
       isFullyResolved: true,
     });
-    expect(generated.timing.previewDurationS).toBeCloseTo(expectedPathS + 0.5, 9);
-    expect(trajectoryDuration(generated.samples)).toBe(generated.timing.previewDurationS);
+    expect(markerFree.timing.previewDurationS).toBeCloseTo(standaloneDuration('Constrained') + 0.5, 9);
 
     const pickupS = standaloneDuration('Pickup');
     const first = generated.samples[0]!;
@@ -225,15 +251,24 @@ describe('synthetic unknown commands and concurrent groups', () => {
       'sequential',
       group('sequential'),
       group('parallel'),
-      path('Pickup'),
+      path('Constrained'),
       group('deadline'),
       group('group'),
     ));
 
     expect(generated.timing.approximatedGroups).toEqual([]);
     expect(generated.timing.isFullyResolved).toBe(true);
-    expect(generated.timing.previewDurationS).toBeCloseTo(standaloneDuration('Pickup'), 9);
+    expect(generated.timing.previewDurationS).toBeCloseTo(standaloneDuration('Constrained'), 9);
     expect(generated.warnings.join('\n')).not.toContain('command group approximated');
+
+    // Empty groups add no approximations even on a marker-bearing path; only
+    // the marker's unknown command duration keeps timing unresolved.
+    const withMarkers = generateSynthetic(
+      group('sequential', group('sequential'), path('Pickup'), group('parallel')),
+    );
+    expect(withMarkers.timing.approximatedGroups).toEqual([]);
+    expect(withMarkers.timing.unknownEventCommands).toEqual(['marker1']);
+    expect(withMarkers.timing.isFullyResolved).toBe(false);
   });
 
   it('keeps an empty race non-terminating instead of assigning it zero seconds', () => {
@@ -584,8 +619,18 @@ describe('command nesting truncation guard', () => {
     const generated = generateSynthetic(root);
 
     expect(generated.warnings.some((warning) => warning.includes('command nesting'))).toBe(false);
-    expect(generated.timing.isFullyResolved).toBe(true);
     expect(generated.timing.plannedPathS).toBeCloseTo(standaloneDuration('Pickup'), 9);
+    // Leaf is resolved at depth 12; Pickup's marker named command (#451) keeps
+    // overall timing unresolved only for its unknown command duration.
+    expect(generated.timing.unknownEventCommands).toEqual(['marker1']);
+    expect(generated.timing.isFullyResolved).toBe(false);
+
+    let markerFreeLeaf: unknown = path('Constrained');
+    for (let i = 0; i < 11; i++) markerFreeLeaf = group('sequential', markerFreeLeaf);
+    const markerFree = generateSynthetic(group('sequential', markerFreeLeaf));
+    expect(markerFree.warnings.some((warning) => warning.includes('command nesting'))).toBe(false);
+    expect(markerFree.timing.isFullyResolved).toBe(true);
+    expect(markerFree.timing.plannedPathS).toBeCloseTo(standaloneDuration('Constrained'), 9);
   });
 });
 

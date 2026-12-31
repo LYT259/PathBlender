@@ -45,8 +45,9 @@ export interface AutosavedSession {
   ui?: SessionUiState;
 }
 
-/** How a `saveAutosave` call ended — 'failed' means both write shapes were
- * refused, so the session will not come back after quit. */
+/** How a `saveAutosave` call ended — 'failed' means the session will not
+ * come back after quit: both write shapes were refused, or a robot records a
+ * start delay that is not a finite number of seconds >= 0 (#476). */
 export type AutosaveStatus = 'saved' | 'cleared' | 'failed';
 
 /** Read the optional `ui` key from a serialized session blob, sanitized. */
@@ -88,10 +89,35 @@ function autosaveText(
 }
 
 /**
+ * The robot whose recorded start delay would be illegal, or undefined when
+ * every robot is fine. It checks exactly the value `serializeSession`
+ * records for `startDelayS` (#476): a composition's first wait clamped at
+ * 0, the robot's own `startDelayS` for a legacy robot or an empty
+ * arrangement (zero segments). The legality is the one the core load
+ * boundary applies to a legacy robot — a finite number of seconds >= 0;
+ * undefined is the pre-field shape and loads as no delay. So the slot never
+ * holds a NaN, a string or a negative start, whether or not the next launch
+ * would happen to overwrite it. Returns the offending field path.
+ */
+function refusedStartDelay(sts: readonly SessionTrajectory[]): string | undefined {
+  for (const [index, st] of sts.entries()) {
+    const segments: unknown = st.sequence?.segments;
+    const recorded: unknown = Array.isArray(segments) && segments.length > 0
+      ? Math.max(0, (segments[0] as { waitBeforeS?: unknown } | undefined)?.waitBeforeS as number)
+      : st.startDelayS;
+    if (recorded === undefined || (typeof recorded === 'number' && Number.isFinite(recorded) && recorded >= 0)) continue;
+    return `robots[${index}].startDelayS`;
+  }
+  return undefined;
+}
+
+/**
  * Persist the current session; an empty session clears the slot. The return
  * tells the caller how it ended: `'saved'` when either shape wrote,
  * `'cleared'` when the session was empty (the slot is removed — or was
- * already unusable), `'failed'` when both writes were refused.
+ * already unusable), `'failed'` when both writes were refused or a robot
+ * records a start delay that is not a finite number of seconds >= 0
+ * (nothing is written then, so the last restorable autosave stays in place).
  *
  * Two shapes, biggest first. A refused write used to be swallowed here, and
  * that silence is what broke launch-to-launch continuity: the welcome demo's
@@ -114,6 +140,14 @@ export function saveAutosave(
       /* nothing to recover — the slot was already unusable */
     }
     return 'cleared';
+  }
+  const refused = refusedStartDelay(sts);
+  if (refused) {
+    // Not a quota problem: the slot would record an illegal start — NaN, a
+    // string, a negative start — and replace the last good autosave with a
+    // session whose timing is not what the clock honours.
+    console.warn(`[pathblender] autosave rejected — ${refused} is not a finite number of seconds >= 0; this session will not come back after quit`);
+    return 'failed';
   }
   for (const stripAllLibraries of [false, true]) {
     try {

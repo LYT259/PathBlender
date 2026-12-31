@@ -7,6 +7,14 @@ const native = vi.hoisted(() => ({
   close: vi.fn(() => Promise.resolve()),
 }));
 vi.mock('../src/update-check', () => ({
+  RELEASES_URL: 'https://github.com/LYT259/pathblender/releases',
+  formatPackageLabel: (format: 'deb' | 'rpm' | null) =>
+    format === 'deb' ? 'DEB' : format === 'rpm' ? 'RPM' : 'DEB / RPM',
+  getUpdateSupport: vi.fn(() => Promise.resolve({
+    supported: true,
+    packageFormat: null,
+    releasesUrl: 'https://github.com/LYT259/pathblender/releases',
+  })),
   runUpdateCheck: vi.fn(),
   checkForUpdate: vi.fn(),
   installPendingUpdate: vi.fn(),

@@ -20,7 +20,15 @@ import {
 } from '../mouse-controls';
 import { LENGTH_UNITS, useLengthUnit, type LengthUnit } from '../length-units';
 import { useUpdateChannel, type UpdateChannel } from '../update-channel';
-import { checkForUpdate, installPendingUpdate } from '../update-check';
+import {
+  checkForUpdate,
+  formatPackageLabel,
+  getUpdateSupport,
+  installPendingUpdate,
+  RELEASES_URL,
+  type UpdatePackageFormat,
+  type UpdateSupport,
+} from '../update-check';
 import { APP_VERSION, noteText, VERSION_NOTES } from '../version-info';
 import { BUILD_VERSION } from '../build-version';
 import { ProjectSupport } from './ProjectSupport';
@@ -59,6 +67,7 @@ type UpdateCheck =
   | { kind: 'found'; version: string }
   | { kind: 'installing'; version: string }
   | { kind: 'blocked'; version: string }
+  | { kind: 'unsupported'; packageFormat: UpdatePackageFormat | null; releasesUrl: string }
   | { kind: 'failed' };
 
 /** Shared settings; changes only reach other windows after Save. */
@@ -103,6 +112,9 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
   const [constrainedDraft, setConstrainedDraft] = useState<boolean | null>(null);
   const [penDraft, setPenDraft] = useState<boolean | null>(null);
   const [copyStatus, setCopyStatus] = useState('');
+  const [updateSupport, setUpdateSupport] = useState<UpdateSupport | null>(null);
+  const updateSupportRef = useRef<UpdateSupport | null>(null);
+  const checkSeqRef = useRef(0);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheck>({ kind: 'idle' });
   const id = useId();
   const tabRefs = useRef<Partial<Record<Section, HTMLButtonElement | null>>>({});
@@ -136,11 +148,15 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
         : updateCheck.kind === 'found' ? t('prefs.updateAvailable', { v: updateCheck.version })
           : updateCheck.kind === 'installing' ? t('updates.downloading', { v: updateCheck.version })
             : updateCheck.kind === 'blocked' ? t('updates.blocked')
-              : updateCheck.kind === 'failed' ? t('updates.failed')
-                : '';
+              : updateCheck.kind === 'unsupported'
+                ? t('updates.unsupportedLinuxPackage', { format: formatPackageLabel(updateCheck.packageFormat) })
+                : updateCheck.kind === 'failed' ? t('updates.failed')
+                  : '';
+  const updatesUnsupported =
+    updateCheck.kind === 'unsupported' || updateSupport?.supported === false;
   // A channel draft that differs from the saved channel does NOT steer the
   // check — say so next to the button, in the saved channel's own name.
-  const savedChannelHint = channelDraft != null && channelDraft !== channel
+  const savedChannelHint = !updatesUnsupported && channelDraft != null && channelDraft !== channel
     ? t('prefs.checkSavedChannel', { channel: t(channel === 'stable' ? 'prefs.channel.stable' : 'prefs.channel.beta') })
     : '';
 
@@ -154,14 +170,67 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
     if (next) { event.preventDefault(); setSection(next); tabRefs.current[next]?.focus(); }
   }
 
+  useEffect(() => {
+    if (!desktop || section !== 'updates') return;
+    let cancelled = false;
+    void getUpdateSupport().then((support) => {
+      if (cancelled) return;
+      updateSupportRef.current = support;
+      setUpdateSupport(support);
+      if (!support.supported) {
+        checkSeqRef.current += 1;
+        setUpdateCheck({
+          kind: 'unsupported',
+          packageFormat: support.packageFormat,
+          releasesUrl: support.releasesUrl,
+        });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [desktop, section]);
+
+  function openReleases(url: string) {
+    if (!desktop) {
+      window.open(url, '_blank', 'noopener');
+      return;
+    }
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke('open_external', { url }))
+      .catch(() => { window.open(url, '_blank', 'noopener'); });
+  }
+
   function startUpdateCheck() {
+    // DEB/RPM installations never run in-app updates — surface the package
+    // download guidance immediately without calling check_update.
+    const knownSupport = updateSupportRef.current;
+    if (knownSupport && !knownSupport.supported) {
+      setUpdateCheck({
+        kind: 'unsupported',
+        packageFormat: knownSupport.packageFormat,
+        releasesUrl: knownSupport.releasesUrl,
+      });
+      return;
+    }
     // Re-entrancy guard: while a check (or an install) is in flight a second
     // click must not fire another native request.
-    if (updateCheck.kind === 'checking' || updateCheck.kind === 'installing') return;
+    if (updateCheck.kind === 'checking' || updateCheck.kind === 'installing' || updateCheck.kind === 'unsupported') return;
     // The check uses the SAVED channel (context value), not the draft —
     // the draft only takes effect after Save.
+    const seq = ++checkSeqRef.current;
     setUpdateCheck({ kind: 'checking' });
     void checkForUpdate(channel, (e) => {
+      if (e.kind === 'unsupported') {
+        const nextSupport: UpdateSupport = {
+          supported: false,
+          packageFormat: e.packageFormat,
+          releasesUrl: e.releasesUrl,
+        };
+        updateSupportRef.current = nextSupport;
+        setUpdateSupport(nextSupport);
+        setUpdateCheck({ kind: 'unsupported', packageFormat: e.packageFormat, releasesUrl: e.releasesUrl });
+        return;
+      }
+      if (seq !== checkSeqRef.current) return;
       if (e.kind === 'found') setUpdateCheck({ kind: 'found', version: e.version });
       else if (e.kind === 'upToDate') setUpdateCheck({ kind: 'upToDate' });
       else setUpdateCheck({ kind: 'failed' });
@@ -197,16 +266,45 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
   }, [autoCheckUpdates, goUpdates]);
 
   function startInstall() {
+    const knownSupport = updateSupportRef.current;
+    if (knownSupport && !knownSupport.supported) {
+      setUpdateCheck({
+        kind: 'unsupported',
+        packageFormat: knownSupport.packageFormat,
+        releasesUrl: knownSupport.releasesUrl,
+      });
+      return;
+    }
     // 'blocked' retries too: a refused install leaves the update stashed
     // native-side, so a retry after the session saves needs no re-check.
     if (updateCheck.kind !== 'found' && updateCheck.kind !== 'blocked') return;
     const version = updateCheck.version;
+    const seq = ++checkSeqRef.current;
     setUpdateCheck({ kind: 'installing', version });
     void installPendingUpdate()
       .then((outcome) => {
+        if (outcome === 'unsupported') {
+          const nextSupport: UpdateSupport = {
+            supported: false,
+            packageFormat: updateSupportRef.current?.packageFormat ?? null,
+            releasesUrl: updateSupportRef.current?.releasesUrl ?? RELEASES_URL,
+          };
+          updateSupportRef.current = nextSupport;
+          setUpdateSupport(nextSupport);
+          setUpdateCheck({
+            kind: 'unsupported',
+            packageFormat: nextSupport.packageFormat,
+            releasesUrl: nextSupport.releasesUrl,
+          });
+          return;
+        }
+        if (seq !== checkSeqRef.current) return;
         if (outcome === 'blocked') setUpdateCheck({ kind: 'blocked', version });
       })
-      .catch(() => setUpdateCheck({ kind: 'failed' }));
+      .catch(() => {
+        if (seq !== checkSeqRef.current) return;
+        setUpdateCheck({ kind: 'failed' });
+      });
   }
 
   function save() {
@@ -220,8 +318,10 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
     if (icon !== iconMode) setIconMode(icon);
     if (updateChannel !== channel) {
       setChannel(updateChannel);
-      // A new saved channel invalidates any result shown for the old one.
-      setUpdateCheck({ kind: 'idle' });
+      checkSeqRef.current += 1;
+      // A new saved channel invalidates any result shown for the old one,
+      // except an installation-level unsupported package notice.
+      setUpdateCheck((prev) => (prev.kind === 'unsupported' ? prev : { kind: 'idle' }));
     }
     if (mouse !== mouseControls) setMouseControls(mouse);
     if (customDraft !== null) {
@@ -357,10 +457,12 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
           </div>
           <div className="preferences-update-check">
             <div className="update-actions">
-              <button type="button" className="btn accent" disabled={updateCheck.kind === 'checking' || updateCheck.kind === 'installing'}
+              <button type="button" className="btn accent" disabled={updateCheck.kind === 'checking' || updateCheck.kind === 'installing' || updatesUnsupported}
                 aria-describedby={`${id}-update-status`} onClick={startUpdateCheck}><Icon name="refresh" size={15} />{t('prefs.checkUpdates')}</button>
-              {(updateCheck.kind === 'found' || updateCheck.kind === 'blocked') &&
+              {!updatesUnsupported && (updateCheck.kind === 'found' || updateCheck.kind === 'blocked') &&
                 <button type="button" className="btn" onClick={startInstall}>{t('prefs.installUpdate')}</button>}
+              {updateCheck.kind === 'unsupported' &&
+                <button type="button" className="btn" onClick={() => openReleases(updateCheck.releasesUrl)}>{t('prefs.openReleases')}</button>}
             </div>
             <p id={`${id}-update-status`} role="status">{updateStatusText}</p>
             {savedChannelHint && <p>{savedChannelHint}</p>}

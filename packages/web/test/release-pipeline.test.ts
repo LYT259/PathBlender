@@ -200,7 +200,209 @@ describe('third-party legal notices', () => {
   });
 });
 
+/**
+ * Install-guidance helpers (#468). Three different sources are involved and
+ * must not be confused: the two user guides are live documentation and are
+ * checked below for what a reader can learn from them; the 2026-11-07 plan
+ * under docs/superpowers/plans/ is an archived record whose wording is
+ * history; the release assets are per-version files whose names, sizes and
+ * availability change with every release, so no test pins them.
+ *
+ * The guides hard-wrap prose at ~72 columns and get reworded, so nothing here
+ * matches a sentence. A prose block is one bullet or paragraph with its
+ * continuation lines joined and its whitespace collapsed. `words` is the
+ * block without code spans and installer file names, so "offline" inside
+ * `_x64-offline-setup.exe` never passes for the word.
+ */
+type GuideLang = 'en' | 'zh';
+type ProseBlock = { text: string; words: string; item: boolean };
+type ProseSegment = string | { lines: string[] };
+
+function splitProse(md: string): ProseSegment[] {
+  const segments: ProseSegment[] = [];
+  let lines: string[] = [];
+  let fence = false;
+  const flush = () => {
+    if (lines.length) { segments.push({ lines }); lines = []; }
+  };
+  for (const line of md.replace(/\r\n/g, '\n').split('\n')) {
+    if (/^```/.test(line)) { flush(); fence = !fence; segments.push(line); continue; }
+    if (fence || /^\s*$/.test(line) || /^#{1,6}\s/.test(line) || /^\|/.test(line)) { flush(); segments.push(line); continue; }
+    if (/^(?:[-*+]|\d+\.)\s/.test(line)) flush();
+    lines.push(line);
+  }
+  flush();
+  return segments;
+}
+
+const proseText = (lines: string[]): string => lines.join(' ').replace(/\s+/g, ' ').trim();
+const proseBlock = (text: string): ProseBlock => ({
+  text,
+  words: text.replace(/`[^`]*`/g, ' ').replace(/\S*_x64-(?:offline-)?setup\.exe\S*/g, ' '),
+  item: /^(?:[-*+]|\d+\.)\s/.test(text),
+});
+const guideBlocks = (md: string): ProseBlock[] =>
+  splitProse(md).flatMap((seg) => (typeof seg === 'string' ? [] : [proseBlock(proseText(seg.lines))]));
+
+/** Sentence ends: after 。！？ anywhere; after an ASCII ender only when no lowercase word follows (keeps v0.1.9, e.g.). */
+const sentences = (text: string): string[] =>
+  text.split(/(?<=[。！？])|(?<=[.!?])\s+(?![a-z0-9])/).map((s) => s.trim()).filter(Boolean);
+
+/** Where a fact may live: a list item as a whole, or one sentence of a paragraph, or two adjacent ones. */
+function factUnits(block: ProseBlock): ProseBlock[] {
+  if (block.item) return [block];
+  const parts = sentences(block.text);
+  return [...parts, ...parts.slice(1).map((next, i) => `${parts[i]} ${next}`)].map(proseBlock);
+}
+
+/** The document with every prose block replaced by what `edit` returns (null deletes it); all other lines stay. */
+function editProse(md: string, edit: (block: ProseBlock) => string | null): string {
+  return splitProse(md)
+    .map((seg) => {
+      if (typeof seg === 'string') return seg;
+      const next = edit(proseBlock(proseText(seg.lines)));
+      return next === null ? '' : next;
+    })
+    .join('\n');
+}
+
+/** The same prose with other line breaks: unwrapped (null) or hard-wrapped at `width` columns. */
+function rewrapProse(md: string, width: number | null): string {
+  return splitProse(md)
+    .map((seg) => {
+      if (typeof seg === 'string') return seg;
+      const [first, ...rest] = seg.lines;
+      const lead = /^(?:[-*+]|\d+\.)\s/.exec(first)?.[0] ?? '';
+      const words = `${first.slice(lead.length)} ${rest.join(' ')}`.replace(/\s+/g, ' ').trim().split(' ');
+      const lines: string[] = [];
+      let line = '';
+      for (const word of words) {
+        // Never start a line with "2026." — Markdown would read it as an ordered list.
+        const keep = /^\d+[.)](?!\d)/.test(word);
+        if (!line) line = lead + word;
+        else if (width !== null && !keep && line.length + 1 + word.length > width) { lines.push(line); line = ' '.repeat(lead.length) + word; }
+        else line += ` ${word}`;
+      }
+      if (line) lines.push(line);
+      return lines.join('\n');
+    })
+    .join('\n');
+}
+
+/**
+ * Concept vocabulary. A fact holds when ONE fact unit (see factUnits)
+ * mentions all of its concepts; English concepts are whole words, Chinese
+ * ones are substrings.
+ */
+const INSTALLER_WORDS = {
+  en: {
+    installer: /\binstallers?\b/i,
+    section: /installers?/i,
+    online: /\bonline\b/i,
+    offline: /\boffline\b/i,
+    need: /\b(?:needs?|requires?|must have|depends on|runs on)\b/i,
+    win10Hedge: /\b(?:most|many|some|few|not all|may|might)\b/i,
+    sameApp: /\bsame (?:app|application|program)\b/i,
+    download: /\b(?:downloads?|fetch(?:es)?)\b/i,
+    carries: /\b(?:carries|contains|includes?|bundles?|embeds?|brings|ships with|built in)\b/i,
+    noNetwork: /\b(?:no internet|without an? internet|needs? no|offline|no network|without a network|not online)\b/i,
+    larger: /\b(?:larger|bigger|heavier)\b/i,
+    installed: /\b(?:already installed|is installed|installed|present|already have)\b/i,
+    either: /\b(?:either|both)\b/i,
+    missing: /\b(?:missing|lacks?|without|not installed|does ?n[o']t have)\b/i,
+    exclusive: /\b(?:only|cannot|can't|stops?|aborts?|will not|won't|fails?)\b/i,
+    release: /\breleases?\b/i,
+    differ: /\b(?:differ|var(?:y|ies)|change)\b/i,
+    fileName: /\bfile ?names?\b/i,
+    size: /\bsizes?\b/i,
+    whether: /\b(?:whether|if|availability|there|listed|offered|included)\b/i,
+    assets: /\bassets?\b/i,
+    only: /\b(?:only|just)\b/i,
+    noOffline: /\b(?:no |without (?:an |the )?|lacks? (?:an |the )?)offline installer\b|\boffline installer (?:(?:is|has) )?(?:not|never)\b/i,
+    machineOnline: /\bonline\b/i,
+    machineOffline: /\boffline\b/i,
+  },
+  zh: {
+    installer: /安装包|安装器/,
+    section: /安装包/,
+    online: /在线/,
+    offline: /离线/,
+    need: /需要|必须|依赖/,
+    win10Hedge: /多数|大多数|绝大多数|少数|有些|部分|并非|可能/,
+    sameApp: /同一个(?:应用|程序|软件)/,
+    download: /下载/,
+    carries: /自带|内嵌|内置|包含|带有|随包/,
+    noNetwork: /不需要联网|无需联网|不用联网|不需联网|不联网|离线|断网|没网|无网|没有网络/,
+    larger: /大得多|更大|体积大|大很多/,
+    installed: /已装|已经装|已有|装好|已经安装/,
+    either: /两个都能用|都可以|都能用|两者皆可|都行/,
+    missing: /没有|缺少|未装|没装|尚未安装/,
+    exclusive: /只能|仅能|无法|不能|中止|失败|会停|不可/,
+    release: /版本|Releases|发布页/,
+    differ: /不同|不一样|并不相同|各异|有差别|有变化/,
+    fileName: /文件名/,
+    size: /大小|体积/,
+    whether: /有没有|是否|有无/,
+    assets: /Assets|资产/,
+    only: /仅|只有|只提供|只在/,
+    noOffline: /没有离线安装包|无离线安装包|不提供离线安装包|缺少离线安装包|没有离线包/,
+    machineOnline: /(?<!不)能联网|可以联网|有网/,
+    machineOffline: /不能联网|无法联网|不联网|断网|离线|没网|无网/,
+  },
+} satisfies Record<GuideLang, Record<string, RegExp>>;
+type InstallerWords = (typeof INSTALLER_WORDS)[GuideLang];
+
+type InstallerFact = { fact: string; names?: RegExp; says: RegExp[] };
+
+/** What the Windows installer guidance has to let a reader decide; `names` is matched on the unit, `says` on its words. */
+const installerFacts = (L: InstallerWords): InstallerFact[] => [
+  { fact: 'the Windows build needs the WebView2 Runtime', says: [/Windows/, /WebView2/, L.need] },
+  { fact: 'WebView2 comes with Windows 11', says: [/Windows 11/, /WebView2/] },
+  { fact: 'some Windows 10 machines have no WebView2', says: [/Windows 10/, /WebView2/, L.win10Hedge] },
+  { fact: 'the online installer file is named and called the online installer', names: /_x64-setup\.exe/, says: [L.online] },
+  { fact: 'the offline installer file is named and called the offline installer', names: /_x64-offline-setup\.exe/, says: [L.offline] },
+  { fact: 'both installers install the same app', says: [L.sameApp] },
+  { fact: 'the online installer downloads WebView2 from Microsoft, so the machine must be online', says: [L.online, L.download, /Microsoft/, /WebView2/] },
+  { fact: 'the offline installer carries WebView2, needs no network and is larger', says: [L.offline, L.carries, L.noNetwork, L.larger, /WebView2/] },
+  { fact: 'WebView2 already installed: either installer works', says: [L.installed, L.either, /WebView2/] },
+  { fact: 'WebView2 missing on an online machine: either installer works, the online one downloads WebView2', says: [L.missing, L.machineOnline, L.either, L.download, /WebView2/] },
+  { fact: 'WebView2 missing on an offline machine: the offline installer only — the online one stops', says: [L.missing, L.machineOffline, L.exclusive, L.download, /WebView2/] },
+  { fact: 'file names, sizes and availability differ from release to release', says: [L.release, L.differ, L.fileName, L.size] },
+  { fact: 'the chosen release’s Assets list gives the exact file name, the size and whether the offline installer is there', says: [L.assets, L.release, L.fileName, L.size, L.offline, L.whether] },
+  { fact: 'the offline installer ships in Beta releases only', says: [L.offline, /Beta/, L.only] },
+  { fact: 'no offline installer in the chosen release and no WebView2: run the online installer while online', says: [L.noOffline, /WebView2/, L.online] },
+];
+
+const holds = (fact: InstallerFact, unit: ProseBlock): boolean =>
+  (fact.names?.test(unit.text) ?? true) && fact.says.every((re) => re.test(unit.words));
+const statesIn = (fact: InstallerFact, block: ProseBlock): boolean => factUnits(block).some((u) => holds(fact, u));
+
+/** What a reader cannot learn about the Windows installers from this guide; empty when the guidance is complete. */
+function missingInstallerFacts(lang: GuideLang, md: string): string[] {
+  const L = INSTALLER_WORDS[lang];
+  const blocks = guideBlocks(md);
+  const missing = installerFacts(L).filter((f) => !blocks.some((b) => statesIn(f, b))).map((f) => f.fact);
+  // The download paragraph sends readers to a section by name; that section has to exist.
+  const titles = [...md.replace(/\r\n/g, '\n').matchAll(/^#{1,6}[ \t]+(.+?)[ \t]*$/gm)]
+    .map((m) => m[1].replace(/\s+/g, ' '))
+    .filter((t) => /Windows/.test(t) && L.section.test(t));
+  if (!titles.some((t) => blocks.some((b) => b.words.includes(t)))) {
+    missing.push('the download paragraph points at a Windows installers section that exists');
+  }
+  return missing;
+}
+
+/** Size figures (≈130 MB, 285MB, 约 300 兆) in any block about the installers or WebView2. */
+function installerSizeFigures(lang: GuideLang, md: string): string[] {
+  const L = INSTALLER_WORDS[lang];
+  return guideBlocks(md)
+    .filter((b) => L.installer.test(b.words) || /WebView2/.test(b.words) || /setup\.exe/.test(b.text))
+    .flatMap((b) => b.text.match(/(?:≈|~|约)?\s*\d+(?:[.,]\d+)?\s*(?:MB|GB|MiB|GiB|兆)/g)?.map((s) => s.trim()) ?? []);
+}
+
 describe('install guidance (offline installer + OS security prompts)', () => {
+  const readGuide = (lang: GuideLang) => readFileSync(resolve(ROOT, `docs/user-guide.${lang}.md`), 'utf8');
+
   it('both user guides explain the offline installer and both OS prompts', () => {
     const en = readFileSync(resolve(ROOT, 'docs/user-guide.en.md'), 'utf8');
     const zh = readFileSync(resolve(ROOT, 'docs/user-guide.zh.md'), 'utf8');
@@ -212,23 +414,103 @@ describe('install guidance (offline installer + OS security prompts)', () => {
       expect(readFileSync(resolve(ROOT, file), 'utf8'), file).toContain('_x64-offline-setup.exe');
     }
   });
-  it('frames ≈130 MB as the WebView2 increment, never as a measured installer total', () => {
-    const en = readFileSync(resolve(ROOT, 'docs/user-guide.en.md'), 'utf8');
-    const zh = readFileSync(resolve(ROOT, 'docs/user-guide.zh.md'), 'utf8');
+  for (const lang of ['en', 'zh'] as const) {
+    it(`${lang} user guide: a reader can tell the two Windows installers apart, knows the WebView2 prerequisite, and can read the chosen release’s assets`, () => {
+      expect(missingInstallerFacts(lang, readGuide(lang)), `${lang} user guide`).toEqual([]);
+    });
+  }
+  it('neither user guide states a size figure for the Windows installers — sizes come from the release’s asset list, never a fixed delta (#468)', () => {
+    // v0.1.10-beta.29 measured 299,090,350 bytes between the two installers
+    // where the guides said "≈130 MB" (#466): every number here goes stale
+    // with the next WebView2 runtime, so "much larger" is as specific as the
+    // guides may get. Relative wording and the Bluetooth 2 MB file limit
+    // (not about installers) are not size figures.
+    for (const lang of ['en', 'zh'] as const) {
+      expect(installerSizeFigures(lang, readGuide(lang)), `${lang} user guide`).toEqual([]);
+    }
+  });
+  it('the archived offline-distribution plan keeps its WebView2 estimate as an estimate, not a payload size', () => {
+    // History, not guidance: the plan's "~127 MB" is the 2026-11-07 estimate as written.
     const plan = readFileSync(resolve(ROOT, 'docs/superpowers/plans/2026-11-07-offline-install-distribution.md'), 'utf8');
-    // ≈130 MB is the estimated size the embedded WebView2 Runtime ADDS over
-    // the online installer; the actual total is only known once CI measures
-    // it (manifest bytes -> release notes). Guides must not guess a total.
-    expect(en).toContain('adds ≈130 MB over the online installer');
-    expect(en).toContain('total size is measured');
-    expect(en).toContain('listed in each release’s notes');
-    expect(zh).toContain('比在线版约多 130 MB');
-    expect(zh).toContain('实际总大小以 CI 实测为准');
     expect(plan).not.toContain('(larger, ≈130 MB;');
     // Review Focus 2 must not guess the offline exe's total either: ~127 MB
     // is the WebView2 increment over the online exe, never the payload size.
     expect(plan).toContain('~127 MB larger than the online exe');
     expect(plan).not.toContain('would ship a ~127 MB update');
+  });
+
+  describe('the installer-guidance checks can fail (mutation controls on in-memory copies)', () => {
+    it('writing a size delta back is caught: the old ≈130 MB, the measured 285 MB, ~300 MB or a bare 345 MB', () => {
+      const deltas = {
+        en: ['It adds ≈130 MB over the online installer.', 'It adds ≈285 MB over the online installer.', 'It is ~300 MB larger than the online installer.', 'It is 345 MB.'],
+        zh: ['比在线版约多 130 MB。', '比在线版约多 285 MB。', '约 300 MB。', '345MB。'],
+      };
+      for (const lang of ['en', 'zh'] as const) {
+        for (const delta of deltas[lang]) {
+          const mutated = editProse(readGuide(lang), (b) => (/_x64-offline-setup\.exe/.test(b.text) ? `${b.text} ${delta}` : b.text));
+          expect(installerSizeFigures(lang, mutated), `${lang} guide + "${delta}"`).not.toEqual([]);
+        }
+      }
+    });
+    it('deleting the offline installer bullet, the offline-machine case, the release-page paragraph or the whole guidance is caught', () => {
+      for (const lang of ['en', 'zh'] as const) {
+        const guide = readGuide(lang);
+        const L = INSTALLER_WORDS[lang];
+        const fact = (needle: string): InstallerFact => {
+          const found = installerFacts(L).find((f) => f.fact.includes(needle));
+          if (!found) throw new Error(`no installer fact matching "${needle}"`);
+          return found;
+        };
+        const OFFLINE_FILE = fact('offline installer file is named');
+        const OFFLINE_BEHAVIOUR = fact('offline installer carries WebView2');
+        const OFFLINE_MACHINE = fact('WebView2 missing on an offline machine');
+        const ASSETS = fact('Assets list gives the exact file name');
+        const afterDropping = (pick: (b: ProseBlock) => boolean) =>
+          missingInstallerFacts(lang, editProse(guide, (b) => (pick(b) ? null : b.text)));
+        expect(afterDropping((b) => statesIn(OFFLINE_FILE, b)), `${lang}: offline installer bullet deleted`)
+          .toEqual(expect.arrayContaining([OFFLINE_FILE.fact, OFFLINE_BEHAVIOUR.fact]));
+        expect(afterDropping((b) => b.item && statesIn(OFFLINE_MACHINE, b)), `${lang}: offline-machine case deleted`)
+          .toContain(OFFLINE_MACHINE.fact);
+        expect(afterDropping((b) => statesIn(ASSETS, b)), `${lang}: release-page paragraph deleted`)
+          .toEqual(expect.arrayContaining([ASSETS.fact, fact('differ from release to release').fact, fact('Beta releases only').fact]));
+        const gutted = afterDropping((b) => /WebView2/.test(b.words) || /setup\.exe/.test(b.text));
+        expect(gutted.length, `${lang}: whole guidance deleted`).toBeGreaterThan(installerFacts(L).length);
+        expect(gutted).toContain(ASSETS.fact);
+      }
+    });
+    it('the checks are local: deleting only the Assets sentence loses exactly the Assets fact', () => {
+      for (const lang of ['en', 'zh'] as const) {
+        const L = INSTALLER_WORDS[lang];
+        const assets = installerFacts(L).find((f) => f.fact.startsWith('the chosen release'));
+        if (!assets) throw new Error('no Assets fact');
+        const withoutAssetsSentence = editProse(readGuide(lang), (b) => {
+          const left = sentences(b.text).filter((s) => !holds(assets, proseBlock(s)));
+          return left.length === sentences(b.text).length ? b.text : left.join(' ');
+        });
+        expect(missingInstallerFacts(lang, withoutAssetsSentence), `${lang}: Assets sentence deleted`).toEqual([assets.fact]);
+      }
+    });
+    it('other line breaks change nothing: unwrapped, 40 or 200 columns, CRLF', () => {
+      for (const lang of ['en', 'zh'] as const) {
+        const guide = readGuide(lang);
+        const variants: Array<[string, string]> = [
+          ['unwrapped', rewrapProse(guide, null)],
+          ['40 columns', rewrapProse(guide, 40)],
+          ['200 columns', rewrapProse(guide, 200)],
+          ['CRLF', guide.replace(/\n/g, '\r\n')],
+          ['40 columns + CRLF', rewrapProse(guide, 40).replace(/\n/g, '\r\n')],
+        ];
+        for (const [name, variant] of variants) {
+          expect(variant, `${lang}: ${name} really changes the line breaks`).not.toBe(guide);
+          expect(missingInstallerFacts(lang, variant), `${lang}: ${name}`).toEqual([]);
+          expect(installerSizeFigures(lang, variant), `${lang}: ${name}`).toEqual([]);
+        }
+      }
+    });
+    it('the facts read the words, not just the file names: neither guide satisfies the other language’s checks', () => {
+      expect(missingInstallerFacts('en', readGuide('zh'))).not.toEqual([]);
+      expect(missingInstallerFacts('zh', readGuide('en'))).not.toEqual([]);
+    });
   });
 });
 

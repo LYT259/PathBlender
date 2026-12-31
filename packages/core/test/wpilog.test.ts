@@ -15,19 +15,27 @@ import {
   decodePrimitive,
   decodeProtoPayload,
   decodeStructValue,
+  detectAutoIntervals,
   extractWpilogTrajectory,
   inspectWpilog,
   isWpilogFileName,
   looksLikeWpilog,
   parseFileDescriptor,
   parseStructSchema,
+  recognizePose,
   buildStructSet,
   sampleTrajectory,
   serializeSession,
   deserializeSession,
   makeSession,
 } from '../src';
-import type { Trajectory, TrajectoryGap } from '../src';
+import type { Trajectory, TrajectoryGap, WpilogInspection } from '../src';
+import {
+  getWpilogScanCount,
+  measureWpilogScanOffsets,
+  resetWpilogScanCount,
+  scanWpilogRecords,
+} from '../src/parsers/wpilog/container';
 import {
   buildWpilogReliabilityFixture,
   WPILOG_RELIABILITY_EXPECTATION,
@@ -1147,6 +1155,505 @@ describe('wpilog collision semantics', () => {
     const first = collisions[0]!;
     expect(first.startT).toBeLessThan(2.6);
     expect(first.closestA.x).toBeCloseTo(1.2, 3);
+  });
+});
+
+describe('wpilog velocity hygiene (#454)', () => {
+  const sample = (tS: number, x: number, y = 0, headingRad: number | null = 0) => ({ tS, x, y, headingRad });
+
+  it('computes x, y and omega on both first and last samples of a 2D linear run', () => {
+    const poses = Array.from({ length: 40 }, (_, i) => sample(i * 0.02, 1 + 0.3 * i * 0.02, 2 - 0.4 * i * 0.02, 0.1 + 0.2 * i * 0.02));
+    const { samples, gaps } = buildSamples(poses, 0);
+    expect(gaps).toHaveLength(0);
+    expect(samples).toHaveLength(40);
+    for (const s of samples) {
+      expect(s.vx).toBeCloseTo(0.3, 9);
+      expect(s.vy).toBeCloseTo(-0.4, 9);
+      expect(s.omega).toBeCloseTo(0.2, 9);
+    }
+  });
+
+  it('keeps angular velocity shortest-arc positive across the ±π wrap, including the last sample', () => {
+    const poses = Array.from({ length: 50 }, (_, i) => {
+      let h = 3.10 + 0.25 * i * 0.02;
+      if (h > Math.PI) h -= 2 * Math.PI;
+      return sample(i * 0.02, 0, 0, h);
+    });
+    const { samples } = buildSamples(poses, 0);
+    for (const s of samples) {
+      expect(s.omega).toBeCloseTo(0.25, 9);
+      expect(Number.isFinite(s.heading)).toBe(true);
+    }
+    // Negative wrap direction too (−π side).
+    const reverse = Array.from({ length: 50 }, (_, i) => {
+      let h = -3.10 - 0.25 * i * 0.02;
+      if (h < -Math.PI) h += 2 * Math.PI;
+      return sample(i * 0.02, 0, 0, h);
+    });
+    const back = buildSamples(reverse, 0).samples;
+    for (const s of back) expect(s.omega).toBeCloseTo(-0.25, 9);
+  });
+
+  it('reports zero velocity for a truly stationary robot at both ends', () => {
+    const poses = Array.from({ length: 30 }, (_, i) => sample(i * 0.02, 2.5, -1.25, 1.1));
+    const { samples, gaps } = buildSamples(poses, 0);
+    expect(gaps).toHaveLength(0);
+    for (const s of samples) {
+      expect(s.vx).toBe(0);
+      expect(s.vy).toBe(0);
+      expect(s.omega).toBe(0);
+    }
+  });
+
+  it('handles exactly two samples, a single sample and duplicate timestamps', () => {
+    const two = buildSamples([sample(0, 0, 0, 0), sample(0.5, 0.25, -0.5, 0.3)], 0).samples;
+    expect(two).toHaveLength(2);
+    for (const s of two) {
+      expect(s.vx).toBeCloseTo(0.5, 9);
+      expect(s.vy).toBeCloseTo(-1, 9);
+      expect(s.omega).toBeCloseTo(0.6, 9);
+    }
+
+    const one = buildSamples([sample(0.2, 3, 4, 0.5)], 0).samples;
+    expect(one).toHaveLength(1);
+    expect(one[0]).toMatchObject({ vx: 0, vy: 0, omega: 0 });
+
+    // Duplicate timestamp keeps the later write; neighbour spacing stays positive in time.
+    const dup = buildSamples([
+      sample(0.04, 0.06), sample(0.02, 0.02), sample(0, 0), sample(0.04, 0.08), sample(0.06, 0.12),
+    ], 0);
+    expect(dup.gaps ?? []).toEqual([]);
+    expect(dup.samples.map((s) => s.t)).toEqual([0, 0.02, 0.04, 0.06]);
+    expect(dup.samples.map((s) => s.x)).toEqual([0, 0.02, 0.08, 0.12]);
+    for (let i = 1; i < dup.samples.length; i++) {
+      expect(dup.samples[i]!.t).toBeGreaterThan(dup.samples[i - 1]!.t);
+    }
+    // Centred at t=0.02 over (0, 0)..(0.04, 0.08): vx = 2; backward at the end: (0.12-0.08)/0.02 = 2.
+    expect(dup.samples[1]!.vx).toBeCloseTo(2, 9);
+    expect(dup.samples.at(-1)!.vx).toBeCloseTo(2, 9);
+  });
+
+  it('never differentiates across a gap, jump/reset or a neighbourless gap boundary', () => {
+    // Dropout: gap 0.04 → 1.04 while pose moves.
+    const dropout = buildSamples([
+      sample(0, 0), sample(0.02, 0.01), sample(0.04, 0.02),
+      sample(1.04, 0.52), sample(1.06, 0.53), sample(1.08, 0.54),
+    ], 0);
+    expect(dropout.gaps).toEqual([{ startT: 0.04, endT: 1.04, kind: 'gap' }]);
+    for (const s of dropout.samples) {
+      expect(s.vx).toBeCloseTo(0.5, 9);
+      expect(s.vy).toBe(0);
+    }
+
+    // Teleport reset (jump, not gap): before/after segments get only their own non-gapped side.
+    const jump = buildSamples([
+      sample(0, 0), sample(0.02, 0.01), sample(0.04, 0.02),
+      sample(0.06, 3, 2), sample(0.08, 3.01, 2), sample(0.1, 3.02, 2),
+    ], 0);
+    expect(jump.gaps).toHaveLength(1);
+    expect(jump.gaps[0]!.kind).toBe('jump');
+    // Gap-adjacent samples must not be computed from the across-jump neighbour
+    // (which would be tens of m/s and the wrong sign/magnitude for local motion).
+    expect(Math.abs(jump.samples[2]!.vx)).toBeLessThan(1);
+    expect(Math.abs(jump.samples[3]!.vx)).toBeLessThan(1);
+
+    // Isolated sample bracketed by two gaps and a tail sample right after a gap
+    // have no non-gapped neighbour: velocity stays zero instead of crossing gaps.
+    const isolated = buildSamples([
+      sample(0, 0), sample(0.02, 0.01), sample(0.04, 0.02),
+      sample(1.04, 0.5), sample(2.04, 1.0),
+    ], 0);
+    expect(isolated.gaps).toHaveLength(2);
+    expect(isolated.samples[3]).toMatchObject({ vx: 0, vy: 0, omega: 0 }); // bracketed by two gaps
+    expect(isolated.samples[4]).toMatchObject({ vx: 0, vy: 0, omega: 0 }); // after gap at very end, no forward neighbour
+
+    // A gap right after sample 0 leaves sample 0 with no non-gapped neighbour.
+    const headGap = buildSamples([sample(0, 0), sample(1, 0.5), sample(1.02, 0.51)], 0);
+    expect(headGap.gaps).toHaveLength(1);
+    expect(headGap.samples[0]).toMatchObject({ vx: 0, vy: 0, omega: 0 });
+  });
+});
+
+describe('wpilog shared inspect scan (#462)', () => {
+  type Candidate = WpilogInspection['candidates'][number];
+
+  const SWERVE_SCHEMA = 'double speed;Rotation2d angle';
+
+  /** Original per-entry probeEntry semantics, used strictly as a test oracle. */
+  function oracleProbe(
+    bytes: Uint8Array,
+    firstRecordOffset: number,
+    entryId: number,
+    decode: (payload: Uint8Array) => { x: number; y: number; headingRad?: number } | null,
+  ) {
+    const stamps: Array<{ timestampUs: number; pose: { x: number; y: number; headingRad?: number } }> = [];
+    let payloadBytes = 0;
+    scanWpilogRecords(bytes, firstRecordOffset, {
+      onStart: () => undefined,
+      onFinish: () => undefined,
+      onMetadata: () => undefined,
+      onData: (record) => {
+        if (record.entryId !== entryId) return;
+        if (payloadBytes === 0) payloadBytes = record.payload.length;
+        if (stamps.length >= 96) return;
+        const pose = decode(record.payload);
+        if (pose) stamps.push({ timestampUs: record.timestampUs, pose });
+      },
+    });
+    if (stamps.length === 0) return { preview: [], decodedCount: 0, payloadBytes };
+    stamps.sort((a, b) => a.timestampUs - b.timestampUs);
+    const picks = [stamps[0]!, stamps[Math.floor(stamps.length / 2)]!, stamps[stamps.length - 1]!];
+    return {
+      preview: picks.map((s) => ({ tS: s.timestampUs / 1e6, x: s.pose.x, y: s.pose.y, headingRad: s.pose.headingRad })),
+      decodedCount: stamps.length,
+      payloadBytes,
+    };
+  }
+
+  function measureInspect(bytes: Uint8Array, fileName: string) {
+    resetWpilogScanCount();
+    const { result: inspection, offsets } = measureWpilogScanOffsets(() => inspectWpilog(bytes, fileName));
+    return { inspection, invocations: { calls: getWpilogScanCount(), fromOffsets: offsets } };
+  }
+
+  function buildMixedCountLog(groupCount: number): Uint8Array {
+    const w = new WpilogWriter();
+    registerPoseSchemas(w);
+    const cwSchema = w.start('NT:/.schema/struct:ControlWord', 'structschema');
+    w.data(cwSchema, 0, [...new TextEncoder().encode(CONTROL_WORD_SCHEMA)]);
+    const sw = w.start('NT:/.schema/struct:SwerveModuleState', 'structschema');
+    w.data(sw, 0, [...new TextEncoder().encode(SWERVE_SCHEMA)]);
+    const protoSchema = w.start('NT:/.schema/proto:TestPose', 'proto:FileDescriptorProto');
+    w.data(protoSchema, 0, buildTestPoseDescriptor());
+
+    for (let i = 0; i < groupCount; i++) {
+      const pose = w.start(`NT:/Drive/Pose${i}`, 'struct:Pose2d');
+      const module = w.start(`NT:/Drive/Module/State${i}`, 'struct:SwerveModuleState');
+      const proto = w.start(`NT:/Drive/ProtoPose${i}`, 'proto:TestPose');
+      const arr = w.start(`NT:/Drive/Position${i}`, 'double[]');
+      for (let r = 0; r < 150; r++) {
+        const ts = r * 20_000;
+        w.data(pose, ts, f64(i * 10 + r * 0.01, r * 0.02, 0.1));
+        w.data(module, ts, f64(1.5, 0.25));
+        w.data(proto, ts, protoPoseBytes(i * 10 + r * 0.01, r * 0.02, 0.1));
+        w.data(arr, ts, f64(i * 10 + r * 0.01, r * 0.02, 0.1));
+      }
+    }
+    const cw = w.start('NT:/DriverStation/ControlWord', 'struct:ControlWord');
+    w.data(cw, 0, encodeControlWordBits(0, 2, false));
+    w.data(cw, 1_000_000, encodeControlWordBits(0, 1, true));
+    w.data(cw, 4_000_000, encodeControlWordBits(0, 2, false));
+    return w.bytes();
+  }
+
+  it('performs a constant, small number of full-file scans regardless of entry/candidate count', () => {
+    const scanCounts: number[] = [];
+    const candidateCounts: number[] = [];
+    for (const groupCount of [1, 4, 16, 64]) {
+      const bytes = buildMixedCountLog(groupCount);
+      const { inspection, invocations } = measureInspect(bytes, `sweep-${groupCount}.wpilog`);
+      scanCounts.push(invocations.calls);
+      candidateCounts.push(inspection.candidates.length);
+      const firstRecordOffset = inspection.catalog.header.firstRecordOffset;
+      // Every counted scan really started at the first record and ran a whole pass.
+      expect(invocations.fromOffsets).toEqual(invocations.fromOffsets.map(() => firstRecordOffset));
+      // Nothing dropped by sharing: all groupCount struct poses + proto poses + pose-named arrays are candidates.
+      expect(inspection.candidates).toHaveLength(groupCount * 3);
+      expect(inspection.autoIntervals).toEqual([{ startUs: 1_000_000, endUs: 4_000_000, source: 'control word (NT:/DriverStation/ControlWord)' }]);
+      // PREVIEW_LIMIT stays 96: 150 records logged, preview still 3 picks from first 96 decoded.
+      const structCand = inspection.candidates.find((c) => c.entryName === `NT:/Drive/Pose${groupCount - 1}`)!;
+      expect(structCand.preview).toHaveLength(3);
+    }
+    expect(new Set(scanCounts).size).toBe(1);
+    expect(scanCounts[0]!).toBeLessThanOrEqual(3);
+    expect(candidateCounts).toEqual([3, 12, 48, 192]);
+  });
+
+  function protoPoseBytes(x: number, y: number, heading: number): number[] {
+    const out: number[] = [];
+    for (const [no, v] of [[1, x], [2, y], [3, heading]] as const) {
+      out.push((no << 3) | 1, ...f64(v));
+    }
+    return out;
+  }
+
+  it('keeps PREVIEW_LIMIT=96 first-decoded scan-order semantics, payloadBytes latch and post-filters identical', () => {
+    const w = new WpilogWriter();
+    registerPoseSchemas(w);
+    const ps = w.start('NT:/.schema/proto:TestPose', 'proto:FileDescriptorProto');
+    w.data(ps, 0, buildTestPoseDescriptor());
+
+    // A: 220 numeric-array records; first 40 undecodable (NaN x), next 96 decodable in scrambled time
+    // order, tail 84 records have EARLIER timestamps than all preview stamps (must NOT enter preview).
+    const a = w.start('Drive/PositionA', 'double[]', '{"unit":"m"}');
+    for (let i = 0; i < 220; i++) {
+      if (i < 40) { w.data(a, 50_000_000 + i * 1000, f64(Number.NaN, 1, 0.5)); continue; }
+      if (i < 136) {
+        const k = i - 40;
+        const ts = 60_000_000 + ((k * 37) % 96) * 10_000;
+        w.data(a, ts, f64(k, k * 2, k * 0.01));
+      } else {
+        w.data(a, 1_000_000 + i * 1000, f64(9999, 9999, 0));
+      }
+    }
+
+    // B: first record empty (0 B), second 16 B → payloadBytes latches 16, later 24 B records decode heading.
+    const b = w.start('Drive/OdometryB', 'double[]');
+    w.data(b, 0, []);
+    w.data(b, 10_000, f64(1, 2));
+    for (let i = 2; i < 130; i++) w.data(b, i * 10_000, f64(i, i + 1, 0.25));
+
+    // C: first record 32 B (4 elements) → rejected post-probe even though later records are valid 24 B triples.
+    const c = w.start('Drive/OdometryC', 'double[]');
+    w.data(c, 0, f64(1, 2, 3, 4));
+    for (let i = 1; i < 50; i++) w.data(c, i * 10_000, f64(i, i, 0.1));
+
+    // D: hasHeading must come from the 3 preview picks (indices 0, 48, 95 of 96), not stamp 5.
+    const d = w.start('Drive/OdometryD', 'double[]');
+    for (let i = 0; i < 120; i++) {
+      w.data(d, i * 10_000, f64(i * 0.1, i * 0.2, i === 5 ? 0.75 : Number.NaN));
+    }
+
+    // E: struct-pose-array with 3 elements and short-payload failures early on; element 0 previewed.
+    const arr = w.start('Field/Poses', 'struct:Pose2d[]');
+    w.data(arr, 0, f64(9, 9)); // short 16 B first record latches payloadBytes = 16
+    for (let i = 1; i < 150; i++) {
+      w.data(arr, i * 20_000, [...f64(i, i + 1, 0.1), ...f64(i + 10, i + 11, 0.2), ...f64(i + 20, i + 21, 0.3)]);
+    }
+
+    // F: proto pose with 1 in 3 undecodable payloads and late-starting records near end of file.
+    const filler = w.start('Filler/double', 'double');
+    for (let i = 0; i < 4000; i++) w.data(filler, i, f64(i));
+    const proto = w.start('NT:/ProtoOdometry', 'proto:TestPose');
+    for (let i = 0; i < 260; i++) {
+      const ts = 90_000_000 + i * 15_000;
+      if (i % 3 === 2) w.data(proto, ts, []); // empty payload → no x/y → not a pose
+      else w.data(proto, ts, protoPoseBytes(5 + i * 0.01, 6 - i * 0.01, -0.3));
+    }
+
+    // Late struct pose that only appears after everything else (tail of file).
+    const late = w.start('NT:/LateTargetPose', 'struct:Pose2d');
+    for (let i = 0; i < 110; i++) w.data(late, 120_000_000 + i * 20_000, f64(12 + i * 0.1, 4, 0.4));
+
+    const bytes = w.bytes();
+    const { inspection, invocations } = measureInspect(bytes, 'oracle.wpilog');
+
+    const layoutFor = (name: string) => inspection.schemas.layouts.get(name);
+    const expected: Candidate[] = [];
+    const targetHint = /target|desired|goal|setpoint|command|reference|planned|trajectory|path/i;
+    const measuredHint = /pose|odometry|estimat|robot|drive|location|position/i;
+
+    const pushLikeOriginal = (entry: WpilogInspection['catalog']['entries'][number], kind: Candidate['kind'], probe: ReturnType<typeof oracleProbe>, elementCount: number) => {
+      const lastSegment = entry.name.split('/').pop() ?? entry.name;
+      const outOfFieldRange = probe.preview.some((p) =>
+        p.x < -30 || p.x > 50 || p.y < -30 || p.y > 50 ||
+        (p.headingRad !== undefined && Math.abs(p.headingRad) > Math.PI * 4));
+      let unitHint: string | undefined;
+      if (entry.metadata.trim().startsWith('{')) {
+        try {
+          const metadata = JSON.parse(entry.metadata) as { unit?: unknown };
+          if (typeof metadata.unit === 'string') unitHint = metadata.unit;
+        } catch { /* ignore */ }
+      }
+      expected.push({
+        kind,
+        entryId: entry.id,
+        entryName: entry.name,
+        type: entry.type,
+        elementCount,
+        recordCount: entry.recordCount,
+        spanS: (entry.lastTimestampUs - entry.firstTimestampUs) / 1e6,
+        preview: probe.preview,
+        likelyTarget: targetHint.test(lastSegment),
+        unitHint,
+        hasHeading: probe.preview.some((p) => p.headingRad !== undefined),
+        outOfFieldRange,
+        score: 0,
+      });
+    };
+
+    for (const entry of inspection.catalog.entries) {
+      if (entry.recordCount === 0) continue;
+      if (/^struct:.+\[\]$/.test(entry.type)) {
+        const layout = layoutFor(entry.type.slice('struct:'.length, -2));
+        if (!layout || layout.sizeBytes <= 0) continue;
+        const probe = oracleProbe(bytes, inspection.catalog.header.firstRecordOffset, entry.id, (payload) => {
+          if (payload.length < layout.sizeBytes) return null;
+          const decoded = decodeStructValue(layout, payload.subarray(0, layout.sizeBytes), (name) => layoutFor(name));
+          return decoded ? recognizePose(decoded) : null;
+        });
+        if (probe.decodedCount === 0) continue;
+        pushLikeOriginal(entry, 'struct-pose-array', probe, Math.max(1, Math.floor(probe.payloadBytes / layout.sizeBytes)));
+      } else if (entry.type === 'struct:Pose2d') {
+        const probe = oracleProbe(bytes, inspection.catalog.header.firstRecordOffset, entry.id, (payload) => {
+          if (payload.length < 24) return null;
+          const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+          return { x: view.getFloat64(0, true), y: view.getFloat64(8, true), headingRad: view.getFloat64(16, true) };
+        });
+        if (probe.decodedCount === 0) continue;
+        pushLikeOriginal(entry, 'struct-pose', probe, 1);
+      } else if (entry.type === 'proto:TestPose') {
+        const fd = parseFileDescriptor(inspection.schemas.protos.get('proto:TestPose')!);
+        const probe = oracleProbe(bytes, inspection.catalog.header.firstRecordOffset, entry.id, (payload) => {
+          const decoded = decodeProtoPayload(payload, fd, 'TestPose');
+          return decoded ? recognizePose(decoded) : null;
+        });
+        if (probe.decodedCount === 0) continue;
+        pushLikeOriginal(entry, 'proto-pose', probe, 1);
+      } else if (entry.type === 'double[]' || entry.type === 'float[]') {
+        const lastSegment = entry.name.split('/').pop() ?? entry.name;
+        if (!/pose|odometry|location|position/i.test(lastSegment)) continue;
+        const probe = oracleProbe(bytes, inspection.catalog.header.firstRecordOffset, entry.id, (payload) => {
+          const values = decodePrimitive(entry.type, payload);
+          if (!Array.isArray(values)) return null;
+          const x = typeof values[0] === 'number' && Number.isFinite(values[0]) ? values[0] : null;
+          const y = typeof values[1] === 'number' && Number.isFinite(values[1]) ? values[1] : null;
+          if (x === null || y === null) return null;
+          const rawH = values.length >= 3 ? values[2] : null;
+          const heading = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : null;
+          return { x, y, headingRad: heading ?? undefined };
+        });
+        if (probe.decodedCount === 0) continue;
+        const elem = entry.type === 'double[]' ? 8 : 4;
+        if (probe.payloadBytes === 0 || probe.payloadBytes % elem !== 0) continue;
+        const elementCount = probe.payloadBytes / elem;
+        if (elementCount < 2 || elementCount > 3) continue;
+        pushLikeOriginal(entry, 'numeric-array', probe, elementCount);
+      }
+    }
+
+    for (const candidate of expected) {
+      const lastSegment = candidate.entryName.split('/').pop() ?? candidate.entryName;
+      let score = candidate.recordCount >= 50 ? 2 : 0;
+      score += candidate.spanS >= 10 ? 1 : 0;
+      if (/target|desired|goal|setpoint|command|reference|planned|trajectory|path/i.test(lastSegment)) score -= 4;
+      else if (measuredHint.test(lastSegment)) score += 2;
+      if (candidate.kind === 'struct-pose' || candidate.kind === 'proto-pose') score += 1;
+      if (candidate.hasHeading) score += 1;
+      candidate.score = score;
+    }
+    expected.sort((a, b) => b.score - a.score || a.entryName.localeCompare(b.entryName));
+
+    expect(inspection.candidates).toEqual(expected);
+
+    // Explicit spot checks on the tricky expectations above:
+    const candA = inspection.candidates.find((c) => c.entryName === 'Drive/PositionA')!;
+    // First 96 decoded are records 40..135: k = 0..95, sorted by ts (all distinct) → min k is where (k*37)%96 == 0 → k=0, mid k index 48, max k=95.
+    const tsList = Array.from({ length: 96 }, (_, k) => 60_000_000 + ((k * 37) % 96) * 10_000).sort((x, y) => x - y);
+    expect(candA.preview[0]!.tS).toBe(tsList[0]! / 1e6);
+    expect(candA.preview[2]!.tS).toBe(tsList[95]! / 1e6);
+    expect(candA.preview.every((p) => p.x !== 9999)).toBe(true);
+    expect(candA.elementCount).toBe(3);
+
+    const candB = inspection.candidates.find((c) => c.entryName === 'Drive/OdometryB')!;
+    expect(candB.elementCount).toBe(2); // first non-zero payload length 16 B latches, though later records have 3 values
+    const candC = inspection.candidates.find((c) => c.entryName === 'Drive/OdometryC');
+    expect(candC).toBeUndefined(); // first payload 32 B → 4 elements → rejected after probing
+    const candD = inspection.candidates.find((c) => c.entryName === 'Drive/OdometryD')!;
+    expect(candD.hasHeading).toBe(false); // heading at stamp 5 is not among picks [0, 48, 95]
+    expect(candD.elementCount).toBe(3);
+    const candE = inspection.candidates.find((c) => c.entryName === 'Field/Poses')!;
+    expect(candE.elementCount).toBe(1); // first short payload 16 B → max(1, floor(16/24)) = 1
+    expect(inspection.candidates.some((c) => c.entryName === 'NT:/LateTargetPose')).toBe(true);
+    expect(invocations.calls).toBeLessThanOrEqual(3);
+  });
+
+  it('preserves auto-interval priority, fallbacks, equal-time tie-breaks and sorted merging', () => {
+    // 1. Source 1 enabled present but autonomous/mode absent → falls through to source 3 (DS:enabled/DS:autonomous).
+    {
+      const w = new WpilogWriter();
+      const en1 = w.start('DriverStation/Enabled', 'boolean');
+      w.data(en1, 0, [0]); w.data(en1, 1_000_000, [1]); w.data(en1, 9_000_000, [0]);
+      const en3 = w.start('DS:enabled', 'boolean');
+      const auto3 = w.start('DS:autonomous', 'boolean');
+      // Out-of-order writes and equal-timestamp ties: sorted series are
+      // enabled [(2s,true),(4s,false)], autonomous [(2s,false),(3s,true),(4s,true)].
+      // At 2s enabled applies first (false autonomous → still closed); at 4s enabled=false applies first → closes at 4 s.
+      w.data(auto3, 4_000_000, [1]);
+      w.data(en3, 4_000_000, [0]);
+      w.data(en3, 2_000_000, [1]);
+      w.data(auto3, 2_000_000, [0]);
+      w.data(auto3, 3_000_000, [1]);
+      const ins = inspectWpilog(w.bytes(), 'fallback.wpilog');
+      expect(ins.autoIntervals).toEqual([{ startUs: 3_000_000, endUs: 4_000_000, source: 'DS:enabled/DS:autonomous' }]);
+      expect(detectAutoIntervals(w.bytes(), ins.catalog, ins.schemas)).toEqual(ins.autoIntervals);
+    }
+
+    // 2. Source 1 enabled entry started with ZERO data records → skipped cleanly to DS:controlWord before NT:controlWord and OpMode.
+    {
+      const w = new WpilogWriter();
+      w.start('DriverStation/Enabled', 'boolean'); // recordCount 0
+      const schema = w.start('NT:/.schema/struct:ControlWord', 'structschema');
+      w.data(schema, 0, [...new TextEncoder().encode(CONTROL_WORD_SCHEMA)]);
+      const dsCw = w.start('DS:controlWord', 'struct:ControlWord');
+      const ntCw = w.start('NT:/DriverStation/ControlWord', 'struct:ControlWord');
+      w.data(ntCw, 500_000, encodeControlWordBits(0, 1, true));
+      w.data(ntCw, 2_000_000, encodeControlWordBits(0, 2, false));
+      w.data(dsCw, 1_000_000, encodeControlWordBits(0, 1, true)); // open at end of DS controlWord stream
+      const ins = inspectWpilog(w.bytes(), 'cw-priority.wpilog');
+      expect(ins.autoIntervals).toEqual([{ startUs: 1_000_000, endUs: 1_000_000, source: 'control word (DS:controlWord)' }]);
+      expect(detectAutoIntervals(w.bytes(), ins.catalog, ins.schemas)).toEqual(ins.autoIntervals);
+    }
+
+    // 3. Mode string fallback (RobotMode string when Autonomous boolean missing) and OpMode string windows.
+    {
+      const w = new WpilogWriter();
+      const en = w.start('DriverStation/Enabled', 'boolean');
+      const mode = w.start('DriverStation/RobotMode', 'string');
+      w.data(en, 0, [1]); w.data(en, 6_000_000, [0]);
+      w.data(mode, 0, [...new TextEncoder().encode('teleop')]);
+      w.data(mode, 1_000_000, [...new TextEncoder().encode('Autonomous')]);
+      w.data(mode, 5_000_000, [...new TextEncoder().encode('Teleop')]);
+      const op = w.start('NT:/DriverStation/OpMode', 'string');
+      w.data(op, 2_000_000, [...new TextEncoder().encode('Autonomous')]); // lower priority than DriverStation source 1
+      const ins = inspectWpilog(w.bytes(), 'mode-string.wpilog');
+      expect(ins.autoIntervals).toEqual([{ startUs: 1_000_000, endUs: 5_000_000, source: 'DriverStation signals' }]);
+
+      const w2 = new WpilogWriter();
+      const op2 = w2.start('DS:opMode', 'string');
+      w2.data(op2, 500_000, [...new TextEncoder().encode('Autonomous')]); // open until last sample timestamp
+      w2.data(op2, 4_000_000, [...new TextEncoder().encode('Autonomous')]);
+      const ins2 = inspectWpilog(w2.bytes(), 'ds-opmode.wpilog');
+      expect(ins2.autoIntervals).toEqual([{ startUs: 500_000, endUs: 4_000_000, source: 'DS:opMode string' }]);
+    }
+  });
+
+  it('keeps repeated inspections stateless and identical on clean and damaged logs', () => {
+    const clean = buildRobotLog({
+      poseSamples: Array.from({ length: 150 }, (_, i) => ({ tS: i * 0.02, x: i * 0.01, y: 1, headingRad: 0.2 })),
+      controlWord: [{ tS: 0, enabled: false, autonomous: false }, { tS: 0.5, enabled: true, autonomous: true }, { tS: 2.5, enabled: false, autonomous: false }],
+    });
+    const first = measureInspect(clean, 'repeat.wpilog');
+    const catalogBefore = JSON.stringify(first.inspection.catalog);
+    for (let n = 0; n < 3; n++) {
+      const again = measureInspect(clean, 'repeat.wpilog');
+      expect(again.inspection.candidates).toEqual(first.inspection.candidates);
+      expect(again.inspection.autoIntervals).toEqual(first.inspection.autoIntervals);
+      expect(again.invocations.calls).toBe(first.invocations.calls);
+    }
+    expect(JSON.stringify(first.inspection.catalog)).toBe(catalogBefore);
+
+    const cut = clean.subarray(0, clean.length - 11);
+    const cutA = measureInspect(cut, 'cut.wpilog').inspection;
+    const cutB = measureInspect(cut, 'cut.wpilog').inspection;
+    expect(cutA.warnings).toHaveLength(1);
+    expect(cutA.warnings[0]).toMatch(/^truncated tail: /);
+    expect(cutB).toEqual(cutA);
+
+    // Corrupt bad-timestamp in the middle: candidates before the stop survive identically.
+    const w = new WpilogWriter();
+    registerPoseSchemas(w);
+    const pose = w.start('NT:/Pose', 'struct:Pose2d');
+    for (let i = 0; i < 20; i++) w.data(pose, i * 20_000, f64(i, 0, 0));
+    w.dataWide(pose, Number.MAX_SAFE_INTEGER, f64(99, 99, 0));
+    w.data(pose, 900_000, f64(99, 99, 0));
+    const bad = w.bytes();
+    const badA = measureInspect(bad, 'badts.wpilog').inspection;
+    const badB = measureInspect(bad, 'badts.wpilog').inspection;
+    expect(badA.warnings.some((warn) => warn.startsWith('corrupt timestamp at byte '))).toBe(true);
+    expect(badB).toEqual(badA);
+    expect(badA.candidates).toHaveLength(1);
+    expect(badA.candidates[0]!.recordCount).toBe(20);
   });
 });
 

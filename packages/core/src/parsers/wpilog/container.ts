@@ -108,6 +108,31 @@ export interface WpilogRecordHandler {
 
 const PROGRESS_EVERY = 50_000;
 
+// Module-level invocation counter so tests and the log bench can measure how
+// many real scans run inside inspect/extract instead of modelling them. Outside
+// measureWpilogScanOffsets only an integer is bumped — no array grows in app use.
+let scanCount = 0;
+let activeScanOffsets: number[] | null = null;
+
+export function getWpilogScanCount(): number {
+  return scanCount;
+}
+
+export function resetWpilogScanCount(): void {
+  scanCount = 0;
+}
+
+export function measureWpilogScanOffsets<T>(fn: () => T): { result: T; offsets: number[] } {
+  const previous = activeScanOffsets;
+  const offsets: number[] = [];
+  activeScanOffsets = offsets;
+  try {
+    return { result: fn(), offsets };
+  } finally {
+    activeScanOffsets = previous;
+  }
+}
+
 /**
  * Scan the record stream once, delivering views (no per-record copies).
  * Control records are decoded here; data records are handed up raw.
@@ -117,6 +142,8 @@ export function scanWpilogRecords(
   fromOffset: number,
   handler: WpilogRecordHandler,
 ): WpilogScanResult {
+  scanCount++;
+  if (activeScanOffsets !== null) activeScanOffsets.push(fromOffset);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const size = bytes.length;
