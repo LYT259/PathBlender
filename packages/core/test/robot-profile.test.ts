@@ -233,7 +233,7 @@ describe('v2025.2.7 flat settings.json fields (upstream home_page.dart writer)',
     ]);
   });
 
-  it('prefers explicit flat corners over robotWheelbase + robotTrackwidth on holonomic settings (#509)', () => {
+  it('prefers explicit flat corners or legacy nested modules over robotWheelbase + robotTrackwidth on holonomic settings (#509)', () => {
     const profile = parseRobotProfile(
       JSON.stringify({
         robotWidth: 0.9,
@@ -253,6 +253,29 @@ describe('v2025.2.7 flat settings.json fields (upstream home_page.dart writer)',
       { x: 0.28, y: -0.26 },
       { x: -0.29, y: 0.26 },
       { x: -0.29, y: -0.26 },
+    ]);
+
+    const legacyNested = parseRobotProfile(
+      JSON.stringify({
+        robotWidth: 0.9,
+        robotLength: 0.9,
+        holonomicMode: true,
+        robotWheelbase: 0.6,
+        robotTrackwidth: 0.5,
+        modules: [
+          { x: 0.27, y: 0.24 },
+          { x: 0.27, y: -0.24 },
+          { x: -0.27, y: 0.24 },
+          { x: -0.27, y: -0.24 },
+        ],
+      }),
+      'a/settings.json',
+    );
+    expect(legacyNested!.moduleLocations).toEqual([
+      { x: 0.27, y: 0.24 },
+      { x: 0.27, y: -0.24 },
+      { x: -0.27, y: 0.24 },
+      { x: -0.27, y: -0.24 },
     ]);
   });
 

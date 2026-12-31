@@ -114,6 +114,7 @@ function SelectDropdown({ value, onValueChange, options, native }: {
       aria-activedescendant={open && active !== null ? `${id}-option-${visible.findIndex((option) => option.value === active)}` : undefined}
       onClick={() => open ? close() : expand()}
       onBlur={(event) => {
+        if (!open) return;
         const related = event.relatedTarget as Node | null;
         if (related) {
           if (!popover.current?.contains(related)) close();
@@ -123,12 +124,17 @@ function SelectDropdown({ value, onValueChange, options, native }: {
         // <button role="option" tabIndex={-1}> blurs the trigger with
         // relatedTarget=null right before click reaches the option (#508).
         // Defer closing by one macrotask so an imminent option click reaches
-        // pick(option); outside clicks still dismiss immediately on pointerdown.
+        // pick(option); outside clicks still dismiss immediately on pointerdown,
+        // and window blur (!document.hasFocus()) still dismisses even when
+        // document.activeElement stays on the trigger.
         cancelBlurClose();
         blurTimer.current = setTimeout(() => {
           blurTimer.current = null;
           const activeEl = document.activeElement;
-          if (!trigger.current?.contains(activeEl) && !popover.current?.contains(activeEl)) {
+          if (
+            !document.hasFocus() ||
+            (!trigger.current?.contains(activeEl) && !popover.current?.contains(activeEl))
+          ) {
             close();
           }
         }, 0);

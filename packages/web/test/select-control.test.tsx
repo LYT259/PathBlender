@@ -131,11 +131,28 @@ describe('SelectControl dropdown', () => {
       fireEvent.click(control);
       expect(screen.getByRole('listbox')).toBeInTheDocument();
       control.blur();
+      act(() => { vi.runAllTimers(); });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('closes on window blur even when document.activeElement remains on the trigger (#508)', () => {
+    vi.useFakeTimers();
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      const { control, change } = fixture();
+      control.focus();
+      fireEvent.click(control);
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      expect(document.activeElement).toBe(control);
       fireEvent.blur(control, { relatedTarget: null });
       act(() => { vi.runAllTimers(); });
       expect(screen.queryByRole('listbox')).toBeNull();
       expect(change).not.toHaveBeenCalled();
     } finally {
+      hasFocusSpy.mockRestore();
       vi.useRealTimers();
     }
   });
