@@ -293,13 +293,46 @@ jobs:
             return $null
           }
           function Invoke-Element($El) {
-            $pat = $null
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return }
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return }
-            # The channel picker is a role="combobox" <button>: UIA may
-            # expose only ExpandCollapse for it — Expand opens the list.
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return }
-            Write-Host ("::error::element not invokable: " + $El.Current.Name)
+            $name = ""
+            $type = ""
+            try { $name = $El.Current.Name } catch {}
+            try { $type = $El.Current.ControlType.ProgrammaticName } catch {}
+            # Chromium / Edge WebView2 UIA can expose InvokePattern alongside
+            # SelectionItemPattern or ExpandCollapsePattern on ARIA tabs,
+            # comboboxes and options where Invoke() returns COM E_FAIL while
+            # the role-native pattern succeeds (or a fresh webview briefly
+            # returns E_FAIL mid-hydration). Try every supported pattern with
+            # bounded retries before failing.
+            $tried = $false
+            $errors = @()
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              $pat = $null
+              if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+                $tried = $true
+                try { $pat.Invoke(); Log-Line "uia invoke: '$name' ($type) via Invoke"; return }
+                catch { $errors += "attempt $attempt Invoke: $($_.Exception.Message)" }
+              }
+              if ($El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
+                $tried = $true
+                try { $pat.Select(); Log-Line "uia invoke: '$name' ($type) via SelectionItem"; return }
+                catch { $errors += "attempt $attempt SelectionItem: $($_.Exception.Message)" }
+              }
+              # The channel picker is a role="combobox" <button>: UIA may
+              # expose only ExpandCollapse for it — Expand opens the list.
+              if ($El.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) {
+                $tried = $true
+                try { $pat.Expand(); Log-Line "uia invoke: '$name' ($type) via ExpandCollapse"; return }
+                catch { $errors += "attempt $attempt ExpandCollapse: $($_.Exception.Message)" }
+              }
+              if (-not $tried) { break }
+              if ($attempt -lt 3) { Start-Sleep -Milliseconds 300 }
+            }
+            if ($tried) {
+              $msg = "all UIA patterns failed for '$name' ($type): $($errors -join '; ')"
+              Log-Line $msg
+              throw $msg
+            }
+            Write-Host ("::error::element not invokable: " + $name)
             exit 1
           }
           function Log-Line([string]$s) {
