@@ -102,18 +102,24 @@ describe('field-handoff · 输入生成器', () => {
   const manifest = generateInputs({ outDir: dir });
 
   it('PathPlanner 输入与仓库记录的官方参考夹具 SHA-256 一致', () => {
-    // samples/pathplanner/reference/README.md 记录的上游哈希（v2025.2.7）。
-    const expected: Record<string, string> = {
-      '1261/deploy/pathplanner/autos/Example Auto.auto': 'fa5a1e34ba44e20637ff1f0a0d4c58879550abccb84acedbe897bbc6a4e3fdb1',
-      '1261/deploy/pathplanner/paths/Pickup.path': 'cd8d84c892f581703c9a3fd590c5153015a31da1d4e32877430de347d5393b46',
-      '1261/deploy/pathplanner/paths/Score.path': '2c9677bf72408e2d4228e45ffae505b97faaef292fd72d0aa5e18f83fd86f145',
-      '1261/deploy/pathplanner/settings.json': 'ded3e52d3c063e3eaf65096eabcabfced4fbd20f8a56433e3ee3dc9fc15bb3d1',
-    };
-    for (const [path, digest] of Object.entries(expected)) {
+    // samples/pathplanner/reference/README.md 记录的上游哈希（v2025.2.7，仓库 LF blob）。
+    // Windows runner 检出时默认 core.autocrlf 会将文本夹具转为 CRLF：先核对写出文件及 manifest
+    // 与本机检出原件逐字节一致，再按 LF 归一化核对仓库固定 SHA-256（与 pathplanner-reference.test.ts 同口径，#495）。
+    const expected: Array<[string, string, string]> = [
+      ['1261/deploy/pathplanner/autos/Example Auto.auto', 'Example Auto.auto', 'fa5a1e34ba44e20637ff1f0a0d4c58879550abccb84acedbe897bbc6a4e3fdb1'],
+      ['1261/deploy/pathplanner/paths/Pickup.path', 'Pickup.path', 'cd8d84c892f581703c9a3fd590c5153015a31da1d4e32877430de347d5393b46'],
+      ['1261/deploy/pathplanner/paths/Score.path', 'Score.path', '2c9677bf72408e2d4228e45ffae505b97faaef292fd72d0aa5e18f83fd86f145'],
+      ['1261/deploy/pathplanner/settings.json', 'settings.json', 'ded3e52d3c063e3eaf65096eabcabfced4fbd20f8a56433e3ee3dc9fc15bb3d1'],
+    ];
+    for (const [path, refName, lfDigest] of expected) {
       const entry = manifest.files.find((f) => f.path === path)!;
       expect(entry, path).toBeDefined();
-      expect(sha256(readFileSync(join(dir, 'inputs', path))), path).toBe(digest);
-      expect(entry.sha256, path).toBe(digest);
+      const writtenBytes = readFileSync(join(dir, 'inputs', path));
+      const sourceBytes = readFileSync(resolve(samples, 'pathplanner/reference', refName));
+      expect(sha256(writtenBytes), `${path} (written vs checkout bytes)`).toBe(sha256(sourceBytes));
+      expect(entry.sha256, `${path} (manifest vs written bytes)`).toBe(sha256(writtenBytes));
+      const normalized = Buffer.from(writtenBytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+      expect(sha256(normalized), `${path} (LF-normalized vs repo pin)`).toBe(lfDigest);
     }
   });
 

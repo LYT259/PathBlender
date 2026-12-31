@@ -554,11 +554,15 @@ describe('several deployments on one origin keep separate caches (#475)', () => 
 });
 
 describe('service worker contract with the build', () => {
+  const extractCacheNames = (text: string) =>
+    text.split(/\r?\n/).map((line) => line.match(/^.*const CACHE = '(pb-[^']+)'.*$/)?.[1]).filter(Boolean);
+
   it('exposes one single-line CACHE constant, the first pb- name in the file', () => {
     // deploy.yml reads the cache name with `sed -nE "s/^.*const CACHE = '(pb-[^']+)'.*$/\1/p" | head -1`
     // and scripts/set-sw-version.mjs rewrites that same line on every build.
-    const names = source.split('\n').map((line) => line.match(/^.*const CACHE = '(pb-[^']+)'.*$/)?.[1]).filter(Boolean);
-    expect(names).toEqual([BUILD]);
+    expect(extractCacheNames(source)).toEqual([BUILD]);
+    // Windows checkouts convert sw.js to CRLF; the single-line contract must hold for both LF and CRLF (#495).
+    expect(extractCacheNames(source.replace(/\r?\n/g, '\r\n'))).toEqual([BUILD]);
     expect(BUILD).toMatch(/^pb-\d+\.\d+\.\d+(?:-beta\.\d+)?-\d{12}$/);
   });
 });
