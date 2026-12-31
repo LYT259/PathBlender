@@ -692,10 +692,27 @@ function deviceIds(file) {
   const id = () => `dev-${Math.floor(Math.random() * 1e9)}-${(n += 1)}`;
   for (const r of file.robots) {
     r.id = id();
-    if (r.routeId) r.routeId = id();
-    for (const o of r.routeOptions ?? []) o.id = id();
-    for (const o of r.profileOptions ?? []) o.id = id();
-    if (r.profileId) r.profileId = id();
+    const routeMap = new Map();
+    for (const o of r.routeOptions ?? []) {
+      const next = id();
+      if (o.id) routeMap.set(o.id, next);
+      o.id = next;
+      if (o.trajectory?.id) o.trajectory.id = next;
+    }
+    if (r.routeId) r.routeId = routeMap.get(r.routeId) ?? id();
+    if (Array.isArray(r.sequence?.segments)) {
+      for (const s of r.sequence.segments) {
+        if (s.id) s.id = id();
+        if (s.routeId) s.routeId = routeMap.get(s.routeId) ?? id();
+      }
+    }
+    const profileMap = new Map();
+    for (const o of r.profileOptions ?? []) {
+      const next = id();
+      if (o.id) profileMap.set(o.id, next);
+      o.id = next;
+    }
+    if (r.profileId) r.profileId = profileMap.get(r.profileId) ?? id();
   }
   return file;
 }
@@ -1023,7 +1040,7 @@ test('整包联调 --package / --baseline+--result: 退出码与基线选择', N
     assert.equal(kitBaseline.code, 1);
     assert.deepEqual(pathsOf(JSON.parse(kitBaseline.out), '完整方案.pb'), [
       'robots[1261].routeId', 'robots[1261].routeOptions[0].id', 'robots[1261].routeOptions[1].id', 'robots[1261].routeOptions[2].id', 'robots[1261].profileOptions[0].id', 'robots[1261].profileId',
-      'robots[225].routeId', 'robots[225].routeOptions[0].id', 'robots[225].profileOptions[0].id', 'robots[225].profileId',
+      'robots[225].routeId', 'robots[225].sequence', 'robots[225].routeOptions[0].id', 'robots[225].profileOptions[0].id', 'robots[225].profileId',
       'robots[3303].routeId', 'robots[3303].routeOptions[0].id',
     ]);
     // 以导出它的那份会话为基线 → 一致
@@ -1785,5 +1802,82 @@ test('整包联调 #489：方案包单队 --full-samples 在 --package 与 --res
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- #504：importFacts sequence 归一化、旧 manifest 兼容与 6 类篡改负对照 --------------
+
+test('importFacts (#504): sequence[].routeId 归一化为稳定 routeRelPath；悬空 routeId 保留 unresolved 哨兵且键序不变', () => {
+  const base = libraryRobot({
+    routeId: 'k-a',
+    startDelayS: 2,
+    sequence: { segments: [{ id: 'seg-1', routeId: 'k-a', waitBeforeS: 2 }] },
+  });
+  const f1 = importFacts(base);
+  assert.deepEqual(Object.keys(f1), IMPORT_EXPECT_KEYS, 'importFacts 键集合与顺序不变');
+  assert.deepEqual(f1.sequence, [{ routeRelPath: '1261/A.path', waitBeforeS: 2, playS: null }]);
+
+  // 随机重写所有 id 后，importFacts 保持完全一致
+  const reId = clone(base);
+  reId.routeId = 'uuid-route-a';
+  reId.routeOptions[0].id = 'uuid-route-a';
+  reId.routeOptions[1].id = 'uuid-route-b';
+  reId.sequence.segments[0].id = 'uuid-seg-0';
+  reId.sequence.segments[0].routeId = 'uuid-route-a';
+  assert.deepEqual(importFacts(reId), f1);
+
+  // 悬空 routeId 不可静默匹配合法路线
+  const dangling = clone(reId);
+  dangling.sequence.segments[0].routeId = 'ghost-route';
+  assert.deepEqual(importFacts(dangling).sequence, [{ routeRelPath: 'unresolved:ghost-route', waitBeforeS: 2, playS: null }]);
+
+  // 显式空编排（停车）保留为 []，与缺失 sequence（null）严格区分
+  const parked = clone(reId);
+  parked.sequence = { segments: [] };
+  assert.deepEqual(importFacts(parked).sequence, []);
+});
+
+test('整包联调 diffImport (#504): 真实随机 UUID 编排正对照（新/旧 manifest 均通过）与 6 类篡改负对照全检出', NEEDS_CORE, async () => {
+  const kit = await kitDir();
+  const newManifest = JSON.parse(readFileSync(join(kit, 'kit-manifest.json'), 'utf8'));
+  const current = JSON.parse(readFileSync(join(kit, 'session', 'current-with-checks.pb'), 'utf8'));
+
+  // 模拟 <= beta.33 旧版 kit manifest（expect.import[1].sequence 为 null，startDelayS 为 2）
+  const legacyManifest = clone(newManifest);
+  legacyManifest.expect.import[1].sequence = null;
+
+  // 正对照 1：新设备随机 UUID（225 经编排时间轴设 +2 s），新旧 manifest 均 0 差异
+  const fresh = deviceIds(clone(current));
+  assert.deepEqual(diffImport(newManifest, fresh), [], '新 manifest 0 差异');
+  assert.deepEqual(diffImport(legacyManifest, fresh), [], '旧 <= beta.33 manifest 向后兼容 0 差异');
+
+  // 正对照 2：用户顺手点开 1261 编排时间轴未改任何参数直接确定（单段活动路线、waitBeforeS=0、无 playS）
+  const untouched1261 = clone(fresh);
+  untouched1261.robots[0].sequence = { segments: [{ id: 'ui-noop', routeId: untouched1261.robots[0].routeId, waitBeforeS: 0 }] };
+  assert.deepEqual(diffImport(newManifest, untouched1261), [], '未改参数的单段活动路线编排不误报');
+
+  // 6 类篡改负对照：新旧 manifest 下全部检出
+  const tamperCases = [
+    ['225 起步延迟改 0 s', (f) => { f.robots[1].startDelayS = 0; f.robots[1].sequence.segments[0].waitBeforeS = 0; }, ['robots[225].startDelayS', 'robots[225].sequence']],
+    ['225 起步延迟改 3 s（仅改编排段）', (f) => { f.robots[1].sequence.segments[0].waitBeforeS = 3; }, ['robots[225].sequence']],
+    ['225 裁剪 playS = 1.5 s', (f) => { f.robots[1].sequence.segments[0].playS = 1.5; }, ['robots[225].sequence']],
+    ['225 显式空编排（停车 []）', (f) => { f.robots[1].sequence.segments = []; }, ['robots[225].sequence']],
+    ['1261 显式空编排（停车 []）', (f) => { f.robots[0].sequence = { segments: [] }; }, ['robots[1261].sequence']],
+    ['225 增至两段编排', (f) => { f.robots[1].sequence.segments.push({ id: 'extra', routeId: f.robots[1].routeId, waitBeforeS: 0 }); }, ['robots[225].sequence']],
+    ['1261 编排指向非活动路线（Pickup.path）', (f) => {
+      const pickup = f.robots[0].routeOptions.find((o) => o.relPath.endsWith('/Pickup.path'));
+      f.robots[0].sequence = { segments: [{ id: 'wrong-route', routeId: pickup.id, waitBeforeS: 0 }] };
+    }, ['robots[1261].sequence']],
+    ['225 编排含悬空 routeId', (f) => { f.robots[1].sequence.segments[0].routeId = 'dangling-uuid'; }, ['robots[225].sequence']],
+  ];
+  for (const [mLabel, manifest] of [['新 manifest', newManifest], ['旧 manifest', legacyManifest]]) {
+    for (const [name, mutate, wantPaths] of tamperCases) {
+      const mutant = clone(fresh);
+      mutate(mutant);
+      const gotPaths = diffImport(manifest, mutant).map((d) => d.path);
+      for (const p of wantPaths) {
+        assert.ok(gotPaths.includes(p), `${mLabel} · ${name} 应报 ${p}，实际：${JSON.stringify(gotPaths)}`);
+      }
+    }
   }
 });

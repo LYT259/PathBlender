@@ -634,7 +634,7 @@ jobs:
       - name: Install build and runtime verification tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm rpm2cpio cpio xvfb xdotool imagemagick openbox dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm rpm2cpio cpio squashfs-tools xvfb xdotool imagemagick openbox dbus-x11
       - run: npm ci
       - run: npm run build
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml
@@ -646,6 +646,9 @@ jobs:
           export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/verify.key")"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
           npx tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage,rpm
+          for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
+            bash ../../scripts/fix-linux-appimage.sh "$f"
+          done
       - name: Install DEB and launch each Linux package
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1600x900x24' bash scripts/verify-candidate-linux.sh
       - uses: actions/upload-artifact@v4

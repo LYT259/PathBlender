@@ -5,16 +5,29 @@ B="$PWD/packages/desktop/src-tauri/target/release/bundle"
 openbox > candidate-linux-openbox.log 2>&1 &
 sleep 2
 pgrep -x openbox > /dev/null
+check_frame() {
+  local png="$1"
+  local mean=0 std=0 c_mean=0 c_std=0
+  read -r mean std < <(convert "$png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
+  # Also inspect the inner WebView content region (excluding titlebar, menu bar,
+  # and outer window edges): a crashed WebKitWebProcess leaves a solid gray
+  # canvas whose full-screen std is ~16 (fooled mean>1 && std>1) while its
+  # center content std is 0 (#503).
+  read -r c_mean c_std < <(convert "$png" -crop 1200x700+200+120 +repage -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
+  echo "$mean $std $c_mean $c_std"
+}
 smoke() {
   local label="$1"; shift
-  "$@" > "candidate-linux-$label.log" 2>&1 &
-  local ready=0 mean=0 std=0
+  local log="candidate-linux-$label.log"
+  local png="candidate-linux-$label.png"
+  "$@" > "$log" 2>&1 &
+  local ready=0 mean=0 std=0 c_mean=0 c_std=0
   for _ in $(seq 1 25); do
     if pgrep -f pathblender-desktop > /dev/null && xdotool search --onlyvisible --name PathBlender > /dev/null 2>&1; then
-      import -window root "candidate-linux-$label.png" 2>/dev/null || true
-      if [ -s "candidate-linux-$label.png" ] && [ "$(identify -format '%wx%h' "candidate-linux-$label.png" 2>/dev/null)" = 1600x900 ]; then
-        read -r mean std < <(convert "candidate-linux-$label.png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
-        if [ "${mean:-0}" -gt 1 ] && [ "${std:-0}" -gt 1 ]; then
+      import -window root "$png" 2>/dev/null || true
+      if [ -s "$png" ] && [ "$(identify -format '%wx%h' "$png" 2>/dev/null)" = 1600x900 ]; then
+        read -r mean std c_mean c_std < <(check_frame "$png")
+        if [ "${mean:-0}" -gt 1 ] && [ "${std:-0}" -gt 1 ] && [ "${c_mean:-0}" -gt 1 ] && [ "${c_std:-0}" -gt 2 ]; then
           ready=1
           break
         fi
@@ -22,16 +35,29 @@ smoke() {
     fi
     sleep 1
   done
-  test "$ready" = 1
-  # Brief settle after first non-black frame so WebKitGTK finishes initial paint
+  if [ "$ready" != 1 ]; then
+    echo "FAIL[$label]: window did not render WebView content (full=${mean}/${std}, center=${c_mean}/${c_std})" >&2
+    cat "$log" >&2 || true
+    exit 1
+  fi
+  # Brief settle after first rendered frame so WebKitGTK finishes initial paint
   # and stays alive before we capture the final artifact screenshot.
   sleep 2
   pgrep -f pathblender-desktop > /dev/null
   xdotool search --onlyvisible --name PathBlender > /dev/null
-  import -window root "candidate-linux-$label.png"
-  test "$(identify -format '%wx%h' "candidate-linux-$label.png")" = 1600x900
-  read -r mean std < <(convert "candidate-linux-$label.png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info:)
-  test "$mean" -gt 1 && test "$std" -gt 1
+  import -window root "$png"
+  test "$(identify -format '%wx%h' "$png")" = 1600x900
+  read -r mean std c_mean c_std < <(check_frame "$png")
+  if [ "${mean:-0}" -le 1 ] || [ "${std:-0}" -le 1 ] || [ "${c_mean:-0}" -le 1 ] || [ "${c_std:-0}" -le 2 ]; then
+    echo "FAIL[$label]: final screenshot is blank or solid-gray (full=${mean}/${std}, center=${c_mean}/${c_std})" >&2
+    cat "$log" >&2 || true
+    exit 1
+  fi
+  if grep -qE 'Could not create default EGL display|EGL_BAD_PARAMETER' "$log"; then
+    echo "FAIL[$label]: WebKitWebProcess EGL crash detected in $log" >&2
+    cat "$log" >&2
+    exit 1
+  fi
   pkill -f pathblender-desktop
   for _ in $(seq 1 10); do
     pgrep -f pathblender-desktop > /dev/null || break
@@ -47,6 +73,15 @@ test -n "$(dpkg -L "$PACKAGE" | sed -n '/\/NOTICE.md$/p')"
 smoke deb /usr/bin/pathblender-desktop
 set -- "$B"/appimage/*.AppImage
 test "$#" -eq 1
+APPIMG_OFFSET="$("$1" --appimage-offset)"
+APPIMG_LIST="$(unsquashfs -o "$APPIMG_OFFSET" -l "$1")"
+test -n "$APPIMG_LIST"
+APPIMG_WAYLAND="$(printf '%s\n' "$APPIMG_LIST" | grep -E '/libwayland-.*\.so' || true)"
+if [ -n "$APPIMG_WAYLAND" ]; then
+  echo "FAIL[appimage]: bundled libwayland-*.so* detected inside $1 (#503)" >&2
+  echo "$APPIMG_WAYLAND" >&2
+  exit 1
+fi
 smoke appimage "$1" --appimage-extract-and-run
 # RPM expands on Debian; no unsupported rpm installation into the host database.
 mkdir -p "$RUNNER_TEMP/candidate-rpm"

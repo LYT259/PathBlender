@@ -330,7 +330,14 @@ const windows = (core, robots, toleranceS) => core.detectCollisions(robots, { to
 /** Assert the scenario holds; returns the facts recorded in the manifest. */
 export function assertDesign(core, parsed) {
   const robots = parsed.teams.map((t) => t.robot);
-  robots[1].startDelayS = DESIGN.startDelayS['225'];
+  // Match the real app's Arrange timeline flow (packages/web/src/auto-sequence-state.ts
+  // applySequenceSegments): setting team 225's start delay writes both a single-segment
+  // sequence targeting the active route and the mirrored startDelayS (#504).
+  const delay225 = DESIGN.startDelayS['225'];
+  robots[1].startDelayS = delay225;
+  robots[1].sequence = {
+    segments: [{ id: 'kit-seq-225-0', routeId: robots[1].routeId, waitBeforeS: delay225 }],
+  };
   const facts = {};
   for (const [team, number] of [['1261', '1261'], ['225', '225'], ['3303', '3303']]) {
     if (teamOf(robots, `kit-${team}`) !== number) fail(`设计不成立：kit-${team} 的队号应为 ${number}，实际 ${teamOf(robots, `kit-${team}`)}`);

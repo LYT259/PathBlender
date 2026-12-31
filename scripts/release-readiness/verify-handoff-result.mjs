@@ -258,14 +258,41 @@ export function robotFacts(r, { widthM = 0 } = {}) {
   return out;
 }
 
+/** Resolve a route id within a robot's route library to its device-independent relPath. */
+function routeRelPathById(r, id) {
+  if (typeof id !== 'string' || !id || !Array.isArray(r.routeOptions)) return null;
+  const opt = r.routeOptions.find((o) => o?.id === id);
+  return typeof opt?.relPath === 'string' ? opt.relPath : null;
+}
+
+/**
+ * Device-independent sequence projection for fresh on-device imports (#504):
+ * replaces random route UUIDs with each segment's stable route relPath (or an
+ * explicit `unresolved:<id>` sentinel when a segment references no route option,
+ * so broken references never silently pass).
+ */
+function importSequence(r) {
+  if (!Array.isArray(r.sequence?.segments)) return null;
+  return r.sequence.segments.map((s) => {
+    const relPath = routeRelPathById(r, s.routeId);
+    return {
+      routeRelPath: relPath ?? `unresolved:${s.routeId ?? ''}`,
+      waitBeforeS: round(s.waitBeforeS, 1e-9),
+      playS: s.playS === undefined ? null : round(s.playS, 1e-9),
+    };
+  });
+}
+
 /**
  * The facts of an on-device import that must match the kit regardless of the
  * device: robotFacts minus the slot color (import order), random ids (routeId,
  * profileId) and the fields rebuilt/not-contractual on a fresh import — route and
- * profile libraries are compared by relative path and size. This shape is the kit
- * manifest's `expect.import` contract with prepare-handoff-kit.mjs and must not
- * change with robotFacts: an older manifest carries exactly these keys and nothing
- * else, so every robotFacts extension must be stripped here explicitly.
+ * profile libraries are compared by relative path and size, and sequence segments
+ * reference routes by relative path rather than random routeId UUIDs (#504).
+ * This shape is the kit manifest's `expect.import` contract with
+ * prepare-handoff-kit.mjs and must not change its key set with robotFacts: an
+ * older manifest carries exactly these keys and nothing else, so every robotFacts
+ * extension must be stripped here explicitly.
  */
 export function importFacts(r) {
   const {
@@ -275,6 +302,7 @@ export function importFacts(r) {
   } = robotFacts(r);
   return {
     ...rest,
+    sequence: importSequence(r),
     moduleLocations: rest.moduleLocations.length,
     routeOptions: rest.routeOptions?.map((o) => ({ relPath: o.relPath, sampleCount: o.sampleCount })) ?? null,
     profileOptions: rest.profileOptions?.map((o) => ({ relPath: o.relPath })) ?? null,
@@ -783,8 +811,30 @@ export function diffImport(manifest, file) {
       return;
     }
     used.add(ri);
+    const actualRobot = file.robots[ri];
+    let actualFacts = importFacts(actualRobot);
+    // Backward compatibility with legacy kit manifests (<= beta.33 where 225 had
+    // startDelayS: 2 with sequence: null) and with users who opened Arrange
+    // timeline without changing a non-delayed team's single active route (#504):
+    // a single untrimmed segment playing the active route at the exact expected
+    // startDelayS is behaviorally identical to legacy { startDelayS, sequence: null }.
+    // Parked empty sequences ([]), trimmed playS, multi-segment sequences, wrong
+    // routes, dangling routeIds and altered delays are all still rejected.
+    if (er.sequence === null && Array.isArray(actualFacts.sequence) && actualFacts.sequence.length === 1) {
+      const [seg] = actualFacts.sequence;
+      const activeRelPath = routeRelPathById(actualRobot, actualRobot.routeId);
+      const segRelPath = routeRelPathById(actualRobot, actualRobot.sequence?.segments?.[0]?.routeId);
+      if (
+        activeRelPath !== null
+        && segRelPath === activeRelPath
+        && seg.playS === null
+        && sameValue(seg.waitBeforeS, er.startDelayS, 1e-9)
+      ) {
+        actualFacts = { ...actualFacts, sequence: null };
+      }
+    }
     // firstPose / lastPose / samplesDigest have their own tolerant loops inside diffRobot.
-    diffs.push(...diffRobot(er, importFacts(file.robots[ri]), label, { keys: Object.keys(er).filter((k) => !POSE_KEYS.includes(k)) }));
+    diffs.push(...diffRobot(er, actualFacts, label, { keys: Object.keys(er).filter((k) => !POSE_KEYS.includes(k)) }));
   });
   file.robots.forEach((x, j) => {
     if (!used.has(j)) diffs.push({ path: `robots[${x.teamNumber || j}]`, baseline: 'absent', result: 'extra robot' });

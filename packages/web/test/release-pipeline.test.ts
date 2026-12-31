@@ -958,10 +958,14 @@ describe('published-release verification workflow (release-verify.yml)', () => {
     // Screenshot evidence is validated: full root geometry via identify…
     expect((run.match(/identify -format "%wx%h" (\S+-screen\.png)/g) ?? []).length).toBe(3);
     expect((run.match(/expected the 1600x900 root screen/g) ?? []).length).toBe(3);
-    // …AND not all-black: gray mean/standard deviation on the 0-255 scale
-    // must both exceed 1, or the step fails explicitly.
+    // …AND not all-black or blank-gray crashed WebView (#503): full-screen
+    // gray mean/std > 1, inner WebView content box std > 2, zero EGL crash
+    // lines in stderr, and zero bundled libwayland-*.so* in the AppImage.
     expect((run.match(/-colorspace gray -format/g) ?? []).length).toBe(3);
-    expect((run.match(/screenshot looks black \(mean=\$MEAN stddev=\$STD/g) ?? []).length).toBe(3);
+    expect((run.match(/-crop 1200x700\+200\+120 \+repage -colorspace Gray -format/g) ?? []).length).toBe(3);
+    expect((run.match(/screenshot looks black or blank-gray \(mean=\$MEAN stddev=\$STD center=\$\{C_MEAN\}\/\$\{C_STD\}/g) ?? []).length).toBe(3);
+    expect((run.match(/Could not create default EGL display\|EGL_BAD_PARAMETER/g) ?? []).length).toBe(3);
+    expect(run).toContain("find squashfs-root -name 'libwayland-*.so*'");
     // The verification tools themselves never guess runtime library names.
     expect(run).toContain('sudo apt-get install -y xvfb xdotool imagemagick rpm rpm2cpio cpio');
     expect(run).not.toContain('libwebkit2gtk');
@@ -1609,6 +1613,189 @@ exit 1
         expect(isAbsolute(partialPlistArg)).toBe(true);
         expect(readFileSync(join(fakeApp, 'Contents', 'Resources', 'Assets.car'), 'utf-8')).toBe('CAR-STUB');
         expect(readFileSync(join(fakeApp, 'Contents', 'Info.plist'), 'utf-8')).toContain('<string>AppIcon</string>');
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('Linux AppImage Wayland strip & blank-gray-window guard (#503)', () => {
+  it('wires fix-linux-appimage.sh and squashfs-tools into both release and beta-verify Linux builds', () => {
+    const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8').replace(/\r\n/g, '\n');
+    const fixScript = readFileSync(resolve(ROOT, 'scripts/fix-linux-appimage.sh'), 'utf-8').replace(/\r\n/g, '\n');
+    const verifyLinux = readFileSync(resolve(ROOT, 'scripts/verify-candidate-linux.sh'), 'utf-8').replace(/\r\n/g, '\n');
+
+    expect(workflow).toContain('squashfs-tools');
+    expect(workflow).toContain('bash ../../scripts/fix-linux-appimage.sh "$f"');
+    expect(workflow.indexOf('bash ../../scripts/fix-linux-appimage.sh "$f"')).toBeGreaterThan(
+      workflow.indexOf('npx tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage,rpm'),
+    );
+    expect(beta).toContain('squashfs-tools');
+    expect(beta).toContain('bash ../../scripts/fix-linux-appimage.sh "$f"');
+    expect(beta.indexOf('bash ../../scripts/fix-linux-appimage.sh "$f"')).toBeGreaterThan(
+      beta.indexOf('npx tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage,rpm'),
+    );
+
+    expect(fixScript).toContain("find \"$WORK/squashfs-root\" -name 'libwayland-*.so*'");
+    expect(fixScript).toContain('mksquashfs "$WORK/squashfs-root" "$WORK/payload.sqfs" -root-owned -noappend -comp zstd -b 131072 -quiet');
+    expect(fixScript).toContain('npx tauri signer sign "$APPIMG"');
+    expect(fixScript).toContain('Refusing to repack');
+
+    expect(verifyLinux).toContain('-crop 1200x700+200+120 +repage -colorspace gray');
+    expect(verifyLinux).toContain('Could not create default EGL display|EGL_BAD_PARAMETER');
+    expect(verifyLinux).toContain("grep -E '/libwayland-.*\\.so'");
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'strips bundled libwayland-*.so*, preserves runtime offset and non-wayland files, refuses stale .sig, and re-signs cleanly',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'pb-appimage-fix-test-'));
+      try {
+        const fakeBin = join(work, 'bin');
+        mkdirSync(fakeBin, { recursive: true });
+
+        // Minimal self-extracting fake AppImage: header = bash script of exact OFFSET bytes,
+        // payload = newline-delimited file manifest after OFFSET bytes.
+        const appImgPath = join(work, 'PathBlender_0.1.10-beta.34_amd64.AppImage');
+        const sigPath = `${appImgPath}.sig`;
+        const headerStub = `#!/usr/bin/env bash
+set -euo pipefail
+SELF="$0"
+OFF=$(grep -abo '^__SQFS__$' "$SELF" | head -1 | cut -d: -f1)
+OFF=$((OFF + 9))
+if [ "\${1:-}" = "--appimage-offset" ]; then echo "$OFF"; exit 0; fi
+if [ "\${1:-}" = "--appimage-extract" ]; then
+  mkdir -p squashfs-root
+  tail -c +"$((OFF + 1))" "$SELF" | while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    mkdir -p "squashfs-root/$(dirname "$rel")"
+    printf '%s\\n' "$rel" > "squashfs-root/$rel"
+  done
+  exit 0
+fi
+exit 1
+__SQFS__
+`;
+        const initialPayload = [
+          'usr/lib/libwayland-client.so.0',
+          'usr/lib/libwayland-cursor.so.0',
+          'usr/lib/libwayland-egl.so.1',
+          'usr/lib/libwayland-server.so.0',
+          'usr/lib/libgtk-3.so.0',
+          'usr/lib/PathBlender/NOTICE.md',
+        ].join('\n') + '\n';
+        writeFileSync(appImgPath, headerStub + initialPayload);
+        chmodSync(appImgPath, 0o755);
+        writeFileSync(sigPath, 'OLD-STALE-SIG\n');
+
+        // Stub mksquashfs: serializes sorted relative file list under source dir.
+        const fakeMksquashfs = join(fakeBin, 'mksquashfs');
+        writeFileSync(
+          fakeMksquashfs,
+          `#!/usr/bin/env bash
+set -euo pipefail
+SRC="$1"
+OUT="$2"
+(cd "$SRC" && find . -type f | sed 's|^\\./||' | sort) > "$OUT"
+`,
+        );
+        chmodSync(fakeMksquashfs, 0o755);
+
+        // Stub unsquashfs: lists entries prefixed with squashfs-root/ from payload at -o OFFSET.
+        const fakeUnsquashfs = join(fakeBin, 'unsquashfs');
+        writeFileSync(
+          fakeUnsquashfs,
+          `#!/usr/bin/env bash
+set -euo pipefail
+OFF=""
+FILE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) OFF="$2"; shift 2 ;;
+    -l) shift ;;
+    *) FILE="$1"; shift ;;
+  esac
+done
+tail -c +"$((OFF + 1))" "$FILE" | sed 's|^|squashfs-root/|'
+`,
+        );
+        chmodSync(fakeUnsquashfs, 0o755);
+
+        // Stub npx: handles `npx tauri signer sign <file>` and writes a deterministic fresh .sig.
+        const fakeNpx = join(fakeBin, 'npx');
+        writeFileSync(
+          fakeNpx,
+          `#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "tauri" ] && [ "$2" = "signer" ] && [ "$3" = "sign" ]; then
+  TARGET="$4"
+  printf 'FRESH-SIG:%s\\n' "$(wc -c < "$TARGET" | tr -d ' ')" > "$TARGET.sig"
+  exit 0
+fi
+exit 1
+`,
+        );
+        chmodSync(fakeNpx, 0o755);
+
+        const scriptPath = resolve(ROOT, 'scripts/fix-linux-appimage.sh');
+        const baseEnv = { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` };
+        delete baseEnv.TAURI_SIGNING_PRIVATE_KEY;
+        delete baseEnv.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+
+        // 1. Must refuse to repack while .sig exists and TAURI_SIGNING_PRIVATE_KEY is missing.
+        let failedWithoutKey = false;
+        try {
+          execFileSync('bash', [scriptPath, appImgPath], { cwd: work, env: baseEnv, encoding: 'utf-8', stdio: 'pipe' });
+        } catch {
+          failedWithoutKey = true;
+        }
+        expect(failedWithoutKey).toBe(true);
+        expect(readFileSync(sigPath, 'utf-8')).toBe('OLD-STALE-SIG\n');
+
+        // 2. With TAURI_SIGNING_PRIVATE_KEY set, strips all 4 libwayland libs, keeps GTK & NOTICE, and refreshes .sig.
+        const out = execFileSync('bash', [scriptPath, appImgPath], {
+          cwd: work,
+          env: { ...baseEnv, TAURI_SIGNING_PRIVATE_KEY: 'stub-key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' },
+          encoding: 'utf-8',
+        });
+        expect(out).toContain('removed 4 libwayland libraries');
+        const repacked = readFileSync(appImgPath, 'utf-8');
+        expect(repacked.startsWith(headerStub)).toBe(true);
+        const repackedPayload = repacked.slice(headerStub.length);
+        expect(repackedPayload).not.toContain('libwayland-');
+        expect(repackedPayload).toContain('usr/lib/libgtk-3.so.0');
+        expect(repackedPayload).toContain('usr/lib/PathBlender/NOTICE.md');
+        const newSig = readFileSync(sigPath, 'utf-8');
+        expect(newSig).toMatch(/^FRESH-SIG:\d+\n$/);
+        expect(newSig).not.toBe('OLD-STALE-SIG\n');
+
+        // 3. Idempotent: second run on an already-clean AppImage leaves file and signature untouched.
+        const out2 = execFileSync('bash', [scriptPath, appImgPath], {
+          cwd: work,
+          env: { ...baseEnv, TAURI_SIGNING_PRIVATE_KEY: 'stub-key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' },
+          encoding: 'utf-8',
+        });
+        expect(out2).toContain('No bundled libwayland-*.so* found');
+        expect(readFileSync(sigPath, 'utf-8')).toBe(newSig);
+
+        // 4. Fail-closed verification: a failing unsquashfs after repack must NOT silently pass.
+        writeFileSync(appImgPath, headerStub + initialPayload);
+        chmodSync(appImgPath, 0o755);
+        writeFileSync(fakeUnsquashfs, '#!/usr/bin/env bash\nexit 1\n');
+        chmodSync(fakeUnsquashfs, 0o755);
+        let failedOnBrokenUnsquashfs = false;
+        try {
+          execFileSync('bash', [scriptPath, appImgPath], {
+            cwd: work,
+            env: { ...baseEnv, TAURI_SIGNING_PRIVATE_KEY: 'stub-key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' },
+            encoding: 'utf-8',
+            stdio: 'pipe',
+          });
+        } catch {
+          failedOnBrokenUnsquashfs = true;
+        }
+        expect(failedOnBrokenUnsquashfs).toBe(true);
       } finally {
         rmSync(work, { recursive: true, force: true });
       }
