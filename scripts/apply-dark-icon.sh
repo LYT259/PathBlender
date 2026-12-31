@@ -23,12 +23,20 @@
 #
 # Usage: scripts/apply-dark-icon.sh <path-to-PathBlender.app>
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
 APP="${1:?usage: apply-dark-icon.sh <path-to-PathBlender.app>}"
+if [[ -d "$APP" ]]; then
+  APP="$(cd "$APP" && pwd -P)"
+fi
+cd "$(dirname "$0")/.."
+REPO_ROOT="$(pwd -P)"
+
 [[ -d "$APP/Contents/MacOS" ]] || { echo "apply-dark-icon.sh: not a macOS app bundle: $APP" >&2; exit 1; }
 
-ICON_BUNDLE="packages/desktop/src-tauri/icons/AppIcon.icon"
+# Always pass canonical absolute paths to actool: when Xcode reuses an existing
+# ibtoold daemon started from another working directory, Icon Studio resolves a
+# relative .icon bundle path against ibtoold's cwd instead of ours (#499).
+ICON_BUNDLE="$REPO_ROOT/packages/desktop/src-tauri/icons/AppIcon.icon"
 [[ -f "$ICON_BUNDLE/icon.json" ]] || { echo "apply-dark-icon.sh: icon bundle missing: $ICON_BUNDLE" >&2; exit 1; }
 
 # actool ships with full Xcode; the Command Line Tools alone don't have it.
@@ -43,7 +51,7 @@ if ! ACTOOL="$(xcrun --find actool 2>/dev/null)"; then
 fi
 [[ -n "${ACTOOL:-}" ]] || { echo "apply-dark-icon.sh: actool not found (needs full Xcode, not just CLT)" >&2; exit 1; }
 
-OUT="$(mktemp -d)"
+OUT="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$OUT"' EXIT
 
 "$ACTOOL" "$ICON_BUNDLE" --app-icon AppIcon \

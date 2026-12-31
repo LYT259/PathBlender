@@ -117,7 +117,9 @@ describe('release-notes-for.mjs', () => {
     const out = run('0.2.0-beta.2', fixtureRegistry(), { PB_KNOWN_ISSUES: fixtureKnownIssues() });
     expect(out.status).toBe(0);
     expect(out.stdout).toContain('## Platforms & download');
-    expect(out.stdout).toContain('PathBlender_0.2.0-beta.2_aarch64.dmg');
+    expect(out.stdout).toContain('PathBlender_0.2.0-beta.2_universal.dmg');
+    expect(out.stdout).toContain('macOS 13.0+ (Apple Silicon and Intel)');
+    expect(out.stdout).not.toContain('_aarch64.dmg');
     expect(out.stdout).toContain('## Known issues & limitations');
     expect(out.stdout).toContain('KEEPOUT zone stale in v9');
     expect(out.stdout).not.toContain('Maintenance note');

@@ -8,8 +8,10 @@
  * verification happens in CI: the script mounts and checks the finished
  * dmg before staging).
  */
-import { readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = resolve(__dirname, '../../..');
@@ -1531,4 +1533,85 @@ describe('beta-verify & release parallelization and caching contracts', () => {
     expect(cargoToml).toContain('strip = false');
     expect(cargoToml).toContain('lto = false');
   });
+});
+
+describe('macOS dark icon injection script (#499)', () => {
+  it('always resolves canonical absolute paths before invoking actool', () => {
+    const iconScript = readFileSync(resolve(ROOT, 'scripts/apply-dark-icon.sh'), 'utf-8').replace(/\r\n/g, '\n');
+    expect(iconScript).toContain('REPO_ROOT="$(pwd -P)"');
+    expect(iconScript).toContain('ICON_BUNDLE="$REPO_ROOT/packages/desktop/src-tauri/icons/AppIcon.icon"');
+    expect(iconScript).toContain('OUT="$(cd "$(mktemp -d)" && pwd -P)"');
+    expect(iconScript).not.toContain('ICON_BUNDLE="packages/desktop/src-tauri/icons/AppIcon.icon"');
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'passes absolute paths to actool and injects Assets.car even when run from an external cwd',
+    () => {
+      const work = mkdtempSync(join(tmpdir(), 'pb-dark-icon-test-'));
+      try {
+        const fakeBin = join(work, 'bin');
+        const logPath = join(work, 'actool-args.log');
+        const fakeApp = join(work, 'PathBlender.app');
+        mkdirSync(fakeBin, { recursive: true });
+        mkdirSync(join(fakeApp, 'Contents', 'MacOS'), { recursive: true });
+        mkdirSync(join(fakeApp, 'Contents', 'Resources'), { recursive: true });
+        writeFileSync(
+          join(fakeApp, 'Contents', 'Info.plist'),
+          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleName</key><string>PathBlender</string></dict></plist>\n',
+        );
+
+        const fakeActool = join(fakeBin, 'fake-actool');
+        writeFileSync(
+          fakeActool,
+          `#!/bin/sh
+set -eu
+printf '%s\\n' "$@" > "${logPath}"
+OUT=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--compile" ]; then OUT="$2"; shift 2; continue; fi
+  shift
+done
+printf 'CAR-STUB' > "$OUT/Assets.car"
+`,
+        );
+        chmodSync(fakeActool, 0o755);
+
+        const fakeAssetutil = join(fakeBin, 'fake-assetutil');
+        writeFileSync(fakeAssetutil, '#!/bin/sh\necho "NSAppearanceNameDarkAqua"\n');
+        chmodSync(fakeAssetutil, 0o755);
+
+        const fakeXcrun = join(fakeBin, 'xcrun');
+        writeFileSync(
+          fakeXcrun,
+          `#!/bin/sh
+if [ "$1" = "--find" ] && [ "$2" = "actool" ]; then echo "${fakeActool}"; exit 0; fi
+if [ "$1" = "--find" ] && [ "$2" = "assetutil" ]; then echo "${fakeAssetutil}"; exit 0; fi
+exit 1
+`,
+        );
+        chmodSync(fakeXcrun, 0o755);
+
+        const scriptPath = resolve(ROOT, 'scripts/apply-dark-icon.sh');
+        execFileSync('zsh', [scriptPath, './PathBlender.app'], {
+          cwd: work,
+          env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+          encoding: 'utf-8',
+        });
+
+        const args = readFileSync(logPath, 'utf-8').trim().split('\n');
+        const iconBundleArg = args[0];
+        const compileOutArg = args[args.indexOf('--compile') + 1];
+        const partialPlistArg = args[args.indexOf('--output-partial-info-plist') + 1];
+
+        expect(isAbsolute(iconBundleArg)).toBe(true);
+        expect(iconBundleArg).toMatch(/\/packages\/desktop\/src-tauri\/icons\/AppIcon\.icon$/);
+        expect(isAbsolute(compileOutArg)).toBe(true);
+        expect(isAbsolute(partialPlistArg)).toBe(true);
+        expect(readFileSync(join(fakeApp, 'Contents', 'Resources', 'Assets.car'), 'utf-8')).toBe('CAR-STUB');
+        expect(readFileSync(join(fakeApp, 'Contents', 'Info.plist'), 'utf-8')).toContain('<string>AppIcon</string>');
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+  );
 });
