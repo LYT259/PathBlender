@@ -64,4 +64,7 @@ objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSDictionary",
 # ad-hoc 签名保留（沿用 GHPaths ADR-0007 v2 红线：禁止剥离签名配置）
 strip = false
 lto = false
-codegen-units = 1
+# lto = false 下 codegen-units = 1 对包体缩减微乎其微，却强制 LLVM 单核串行优化
+# pathblender-desktop（单 crate 耗 2 分钟+）；使用默认 16 单元可并行代码生成，
+# 显著加快三端 CI 打包与本机装机并缩短高功耗发热时长。
+codegen-units = 16

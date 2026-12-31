@@ -85,9 +85,9 @@ interface Props {
   variant?: 'welded' | 'andymark';
   /**
    * False while the parent keeps this canvas mounted but hidden (2D active).
-   * The rAF loop keeps ticking but skips all GPU work, so 2D playback never
-   * renders into the hidden buffer — yet the scene, models and camera
-   * survive, making the next 2D→3D switch instant (user request 2026-10-06).
+   * The rAF loop pauses while hidden, so 2D playback never wakes or renders
+   * into the hidden buffer — yet the scene, models and camera survive,
+   * making the next 2D→3D switch instant (user request 2026-10-06).
    */
   active?: boolean;
 }
@@ -119,6 +119,10 @@ interface Scene3D {
   }[];
   /** Render-on-demand: a frame is drawn only when something changed. */
   dirty: () => void;
+  /** Redraw only the 110×110 ViewCube canvas without re-rendering the main 3D scene. */
+  dirtyCube: () => void;
+  /** Pause/resume demand-driven rAF scheduling when 2D/3D visibility toggles. */
+  syncActive: (active: boolean) => void;
   /** Drop an in-flight ViewCube fly-to. A wholesale camera move (Fit / `0`)
    *  must win over the tween, which otherwise keeps writing the camera for
    *  its remaining frames and leaves the reset eaten. */
@@ -152,7 +156,7 @@ interface Scene3D {
   /** ViewCube face textures bake tokens; regenerate on theme change. */
   retintCube: () => void;
   /** ViewCube face labels are canvas-baked; re-render them on locale change. */
-  setCubeLabels: (labels: readonly string[]) => void;
+  setCubeLabels: (labels: readonly string[]) => boolean;
 }
 
 // AS-style overview home: direction comes from field3d-models (the
@@ -381,13 +385,12 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
   const hostRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<RobotLabels3DHandle>(null);
   const sceneRef = useRef<Scene3D | null>(null);
-  // Hidden-but-mounted: the scaffold effect's loop reads this ref each frame
-  // and skips GPU work while the parent hides the canvas (2D active). On
-  // re-activation one dirty frame redraws the full scene immediately.
+  // Hidden-but-mounted: pause demand-driven rAF while hidden (2D active),
+  // and schedule one immediate dirty redraw when 3D becomes visible again.
   const activeRef = useRef(active);
   useEffect(() => {
     activeRef.current = active;
-    if (active) sceneRef.current?.dirty();
+    sceneRef.current?.syncActive(active);
   }, [active]);
   // Mouse scheme (Onshape/SolidWorks button map) and the three view
   // checkboxes — read at pointer-event time through refs so the scaffold
@@ -455,7 +458,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       return owner;
     };
     let retintCube: () => void = () => {};
-    let setCubeLabels: (labels: readonly string[]) => void = () => {};
+    let setCubeLabels: (labels: readonly string[]) => boolean = () => false;
     scene.background = new THREE.Color(cssToken('--canvas-bg', '#1c1c1e'));
     const backgroundThemed = { color: scene.background as THREE.Color, token: '--canvas-bg' };
     themed.push(backgroundThemed);
@@ -493,8 +496,12 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       // Only pointer events can be touch or not. Wheel and contextmenu
       // always stay enabled for every device: OrbitControls owns wheel zoom
       // and right-click prevention.
-      suppressForCurrentEvent = e.type.startsWith('pointer')
-        && (e as PointerEvent).pointerType !== 'touch';
+      const isPointer = e.type.startsWith('pointer');
+      const isTouch = isPointer && (e as PointerEvent).pointerType === 'touch';
+      suppressForCurrentEvent = isPointer && !isTouch;
+      // OrbitControls with enableDamping queues deltas until controls.update()
+      // runs in rAF — wake the demand-driven loop on touch interactions.
+      if (isTouch) scheduleFrame();
     };
     // Damped drag (the flat-field-era feel the user asked back): releasing
     // the pointer lets the view glide to a stop.
@@ -748,13 +755,41 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
         return;
       }
       controls.zoomSpeed = orbitZoomSpeedFor(factor, e.deltaY);
+      // OrbitControls applies damped wheel dolly on the next controls.update().
+      scheduleFrame();
     };
     host.addEventListener('wheel', onWheelZoomSpeed, { capture: true });
 
-    // Render on demand (declared early — Scene3D.dirty exposes it).
+    // Render on demand (declared early — Scene3D.dirty / dirtyCube expose them).
+    // Main 3D field and 110×110 ViewCube track dirtiness independently so
+    // hovering the ViewCube never forces a full 3D scene re-render (#497).
+    let raf = 0;
+    let disposed = false;
     let needsDraw = true;
+    let needsCubeDraw = true;
+    let loopFn: (() => void) | null = null;
+    const scheduleFrame = () => {
+      if (disposed || !activeRef.current || raf !== 0 || !loopFn) return;
+      raf = requestAnimationFrame(loopFn);
+    };
     const markDirty = () => {
       needsDraw = true;
+      scheduleFrame();
+    };
+    const markCubeDirty = () => {
+      needsCubeDraw = true;
+      scheduleFrame();
+    };
+    const syncActive = (next: boolean) => {
+      if (!next) {
+        if (raf !== 0) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        return;
+      }
+      lastFrameT = performance.now();
+      markDirty();
     };
 
     // Content-driven shadow pass (2026-10-04): the shadow map re-renders
@@ -913,12 +948,13 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     // A second renderer mirrors the main camera's orientation. Faces, edges
     // and corners are separate pick targets; each click tweens the camera to
     // the matching view (face → ortho, edge → two-axis, corner → trimetric).
-    // The rAF loop below runs unconditionally, so damping and the tween can
-    // coexist (the old on-demand loop let the two deadlock); user input
-    // cancels a tween mid-flight.
+    // The demand-driven rAF loop stays active while a tween, pinch chase, or
+    // OrbitControls damping glide is in flight, then sleeps at 0 Hz when idle;
+    // user input cancels a tween mid-flight.
     let tween: { from: THREE.Spherical; to: THREE.Spherical; start: number } | null = null;
     const onUserStart = () => {
       tween = null;
+      scheduleFrame();
     };
     controls.addEventListener('start', onUserStart);
     const flyTo = (toPos: THREE.Vector3) => {
@@ -943,6 +979,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       to.phi = THREE.MathUtils.clamp(to.phi, POLE, Math.PI - POLE);
       from.phi = THREE.MathUtils.clamp(from.phi, POLE, Math.PI - POLE);
       tween = { from, to, start: performance.now() };
+      markDirty();
     };
     const viewcubeEl = document.createElement('div');
     viewcubeEl.className = 'viewcube';
@@ -991,9 +1028,9 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       return viewcubeDirectionAt(hit.face.materialIndex, hit.uv.x, hit.uv.y);
     };
     const applyHover = (dir: CubeDirection | null) => {
-      cubeAppearance.setHover(dir);
-      markDirty();
-      cubeCanvas.style.cursor = dir ? 'pointer' : 'default';
+      if (cubeAppearance.setHover(dir)) markCubeDirty();
+      const cursor = dir ? 'pointer' : 'default';
+      if (cubeCanvas.style.cursor !== cursor) cubeCanvas.style.cursor = cursor;
     };
     const onCubeDown = (ev: PointerEvent) => {
       ev.stopPropagation();
@@ -1024,6 +1061,14 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     // deleted with the focus entry; scrub (←/→), refit (0) and the 2D/3D
     // toggle (V) remain global, and the ViewCube stays pointer-driven.
 
+    // Separate ViewCube-only draw so hover/accent/label updates never re-render
+    // the full 3D field scene (#497).
+    const drawCube = () => {
+      needsCubeDraw = false;
+      cubeGroup.quaternion.copy(camera.quaternion).invert();
+      cubeRenderer.render(cubeScene, cubeCam);
+    };
+
     // One full draw of both renderers, shared by the loop and the parked
     // warmup below.
     const drawFrame = () => {
@@ -1046,8 +1091,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
         }]);
       }
       // Mirror the main orientation into the cube and draw it too.
-      cubeGroup.quaternion.copy(camera.quaternion).invert();
-      cubeRenderer.render(cubeScene, cubeCam);
+      drawCube();
     };
     // Parked warmup (prewarm): one hidden frame that compiles every GL
     // program, uploads the buffers/textures and bakes the shadow map while
@@ -1064,18 +1108,28 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       drawFrame();
     };
 
-    let raf = 0;
+    // Track display DPR switches (e.g. window moved between Retina and 1x
+    // screens without a resize) without keeping a 60 Hz idle rAF alive.
+    let dprMql: MediaQueryList | null = null;
+    const onDprChange = () => {
+      watchDpr();
+      markDirty();
+    };
+    const watchDpr = () => {
+      dprMql?.removeEventListener?.('change', onDprChange);
+      dprMql = typeof window.matchMedia === 'function'
+        ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+        : null;
+      dprMql?.addEventListener?.('change', onDprChange);
+    };
+    watchDpr();
+
     const loop = () => {
+      raf = 0;
+      if (disposed || !activeRef.current) return;
       const now = performance.now();
       const dt = now - lastFrameT;
       lastFrameT = now;
-      // Hidden-but-mounted: skip every frame's GPU work (render, shadow
-      // bake, DPR sync) while the 2D view owns the screen. lastFrameT
-      // still advances so a pending tween/chase resumes with a sane dt.
-      if (!activeRef.current) {
-        raf = requestAnimationFrame(loop);
-        return;
-      }
       // ViewCube tween: ease the camera along the shortest spherical arc.
       if (tween) {
         const t = Math.min(1, (performance.now() - tween.start) / 300);
@@ -1095,7 +1149,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
         const stepped = chaseStep(pinchChase.factor, dt);
         applyPinchStep(stepped.step);
         pinchChase.factor = stepped.remaining;
-        markDirty();
+        needsDraw = true;
       }
       if (shadowDirty) {
         // Consumed by the render below: the shadow map re-bakes only on
@@ -1116,12 +1170,19 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       const cubeDprWant = Math.min(window.devicePixelRatio || 1, 3);
       if (cubeRenderer.getPixelRatio() !== cubeDprWant) {
         cubeRenderer.setPixelRatio(cubeDprWant);
-        needsDraw = true;
+        needsCubeDraw = true;
       }
-      if (needsDraw || moved) drawFrame();
-      raf = requestAnimationFrame(loop);
+      if (needsDraw || moved) {
+        drawFrame();
+      } else if (needsCubeDraw) {
+        drawCube();
+      }
+      if (tween !== null || pinchChase.factor !== 1 || moved || needsDraw || needsCubeDraw) {
+        scheduleFrame();
+      }
     };
-    raf = requestAnimationFrame(loop);
+    loopFn = loop;
+    scheduleFrame();
 
     // Filled in here, after the draw path exists (warmup is part of
     // Scene3D and needs the ViewCube renderer created above).
@@ -1131,7 +1192,8 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
       dynamic, rigs: [], trails: [], heatmaps: [],
       modelRoot, fallback, fieldRoot,
       backgroundThemed,
-      dirty: markDirty, invalidateShadows, warmup, themed, retintCube, setCubeLabels,
+      dirty: markDirty, dirtyCube: markCubeDirty, syncActive,
+      invalidateShadows, warmup, themed, retintCube, setCubeLabels,
       cancelFly: () => { tween = null; },
     };
 
@@ -1143,7 +1205,12 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     };
 
     return () => {
-      cancelAnimationFrame(raf);
+      disposed = true;
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      dprMql?.removeEventListener?.('change', onDprChange);
       ro.disconnect();
       ro0.disconnect();
       controls.removeEventListener('change', markDirty);
@@ -1246,7 +1313,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
 
 
     if (fieldImageUrl) {
-      const tex = new THREE.TextureLoader().load(fieldImageUrl);
+      const tex = new THREE.TextureLoader().load(fieldImageUrl, () => st.dirty());
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = st.renderer.capabilities.getMaxAnisotropy();
       // The field artwork runs left→right with world +x, but the render frame
@@ -1406,7 +1473,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     const st = sceneRef.current;
     if (!st) return;
     st.retintCube();
-    st.dirty();
+    st.dirtyCube();
   }, [accent]);
 
   // ViewCube labels are canvas-baked at scaffold time; re-render them when
@@ -1416,8 +1483,7 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
   useEffect(() => {
     const st = sceneRef.current;
     if (!st) return;
-    st.setCubeLabels(VIEWCUBE_LABEL_KEYS.map((key) => t(key)));
-    st.dirty();
+    if (st.setCubeLabels(VIEWCUBE_LABEL_KEYS.map((key) => t(key)))) st.dirtyCube();
   }, [t]);
 
   // Official 3D field model (AdvantageScope assets, BSD-3): replaces the

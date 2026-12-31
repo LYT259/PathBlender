@@ -589,7 +589,7 @@ describe('shipped-artifact verification gates', () => {
     expect(deploy).toContain('branches: [beta]');
     expect(deploy).toContain("VITE_VIEWER_ONLY: '1'");
     expect(workflow).toContain('if: github.event.repository.private == false');
-    expect(workflow).toContain('needs: [build-macos, build-windows, build-linux]');
+    expect(workflow).toContain('needs: [checks, build-macos, build-windows, build-linux]');
     expect(workflow).toContain('node scripts/prepare-release-artifacts.mjs');
   });
   // Behavioral double for the Pages deploy retry (review 2026-11-09 MAJOR-1):
@@ -1019,7 +1019,7 @@ describe('Windows offline installer pipeline', () => {
   });
   it('beta-verify builds, size-checks, installs and launches the offline installer', () => {
     const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8');
-    const windows = beta.slice(beta.indexOf('  windows:'), beta.indexOf('  macos:'));
+    const windows = beta.slice(beta.indexOf('  windows-desktop:'), beta.indexOf('  macos-web:'));
     expect(windows).toContain('--config src-tauri/tauri.windows-offline.conf.json');
     expect(windows).toContain('104857600');
     expect(windows).toContain('_x64-offline-setup.exe');
@@ -1027,7 +1027,7 @@ describe('Windows offline installer pipeline', () => {
   });
   it('waits for the real Windows menu, loads screenshot support and preserves failure evidence', () => {
     const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8');
-    const windows = beta.slice(beta.indexOf('  windows:'), beta.indexOf('  macos:'));
+    const windows = beta.slice(beta.indexOf('  windows-desktop:'), beta.indexOf('  macos-web:'));
     const start = windows.indexOf('      - name: Open Preferences on the candidate build');
     const end = windows.indexOf('      - name: Build offline NSIS installer', start);
     const step = windows.slice(start, end);
@@ -1061,7 +1061,7 @@ describe('Windows offline installer pipeline', () => {
   });
   it('stops leftover online-launched PathBlender processes before each offline install', () => {
     const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8');
-    const betaWin = beta.slice(beta.indexOf('  windows:'), beta.indexOf('  macos:'));
+    const betaWin = beta.slice(beta.indexOf('  windows-desktop:'), beta.indexOf('  macos-web:'));
     const rel = readFileSync(resolve(ROOT, '.github/workflows/release-verify.yml'), 'utf-8');
     const relWin = rel.slice(rel.indexOf('  windows-installer:'), rel.indexOf('  macos-intel-dmg:'));
     // The online assert step leaves the app running; the offline install
@@ -1500,5 +1500,35 @@ describe('Windows service-worker recovery acceptance', () => {
     expect(script).not.toContain('localStorage');
     expect(script).not.toContain('caches.');
     expect(script).not.toContain('clearBrowsingData');
+  });
+});
+
+describe('beta-verify & release parallelization and caching contracts', () => {
+  const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8').replace(/\r\n/g, '\n');
+
+  it('fans out all 6 platform web/desktop jobs in parallel behind policy and aggregates them in Beta gate', () => {
+    for (const job of ['windows-web', 'windows-desktop', 'macos-web', 'macos-desktop', 'linux-web', 'linux-desktop']) {
+      expect(beta).toContain(`  ${job}:\n    needs: policy\n`);
+    }
+    const gate = beta.slice(beta.indexOf('  gate:'));
+    expect(gate).toContain('name: Beta gate');
+    expect(gate).toContain('needs: [policy, macos-web, macos-desktop, windows-web, windows-desktop, linux-web, linux-desktop]');
+    for (const v of ['MACOS_WEB', 'MACOS_DESKTOP', 'WINDOWS_WEB', 'WINDOWS_DESKTOP', 'LINUX_WEB', 'LINUX_DESKTOP']) {
+      expect(gate).toContain(`test "$${v}" = skipped`);
+      expect(gate).toContain(`test "$${v}" = success`);
+    }
+  });
+
+  it('shares per-platform Rust caches across beta-verify and release builds and preserves strip=false', () => {
+    for (const os of ['macos', 'windows', 'linux']) {
+      expect(beta).toContain(`shared-key: desktop-tauri-${os}`);
+      expect(workflow).toContain(`shared-key: desktop-tauri-${os}`);
+    }
+    expect(beta).not.toContain('npx playwright install --with-deps chromium\n      - run: node scripts/candidate-browser-check');
+    // release.yml runs checks in parallel with builds while guarding all 4 jobs on public repo.
+    expect((workflow.match(/if: github\.event\.repository\.private == false/g) ?? []).length).toBe(4);
+    const cargoToml = readFileSync(resolve(ROOT, 'packages/desktop/src-tauri/Cargo.toml'), 'utf-8');
+    expect(cargoToml).toContain('strip = false');
+    expect(cargoToml).toContain('lto = false');
   });
 });
