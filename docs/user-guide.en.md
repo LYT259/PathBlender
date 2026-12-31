@@ -433,10 +433,10 @@ always download the DMG directly from
 ### First-launch security prompts
 
 - **macOS Gatekeeper** (the app is not Apple-developer-signed): the first
-  open is blocked. Either right-click the app → **Open** → **Open**, or
-  System Settings → Privacy & Security → scroll down → **Open Anyway**.
-  macOS asks for your password once; the detour takes about 30 seconds
-  and happens once per Mac.
+  open is blocked. Go to System Settings → Privacy & Security → scroll
+  down → **Open Anyway** (on older macOS versions, right-click the app →
+  **Open** → **Open** may also appear). macOS asks for your password once;
+  the detour takes about 30 seconds and happens once per Mac.
 - **Windows SmartScreen** (unsigned installer): "Windows protected your
   PC" → **More info** → **Run anyway**.
 
