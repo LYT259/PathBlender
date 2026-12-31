@@ -473,7 +473,22 @@ jobs:
           $beta = Wait-Element $prefs "Beta" 15
           if (-not $beta) { Write-Host "::error::Beta option not found"; exit 1 }
           Invoke-Element $beta
-          $save = Wait-Element $prefs "Save" 15
+          $save = Wait-Element $prefs "Save" 3
+          if (-not $save) {
+            # On Edge WebView2 143+ (windows-2025-vs2026 20261213+), UIA
+            # Invoke/Select on SelectControl's portaled <button role="option">
+            # blurs the trigger before onClick fires, closing the popover
+            # without picking Beta (Save stays disabled). Fall back to the
+            # real WAI-ARIA combobox keyboard interaction (End + Enter on the
+            # focused Update channel control, implemented in SelectControl.tsx).
+            Log-Line "UIA option invoke did not enable Save — selecting Beta via real combobox keyboard (End + Enter)"
+            $channel.SetFocus()
+            Start-Sleep -Milliseconds 200
+            [System.Windows.Forms.SendKeys]::SendWait("{END}")
+            Start-Sleep -Milliseconds 200
+            [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+            $save = Wait-Element $prefs "Save" 15
+          }
           if (-not $save) { Write-Host "::error::Save button not found or never enabled"; exit 1 }
           Invoke-Element $save
           "channel switched to Beta and saved" | Out-File -FilePath update-log.txt -Append -Encoding utf8
