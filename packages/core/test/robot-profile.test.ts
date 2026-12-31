@@ -212,6 +212,88 @@ describe('v2025.2.7 flat settings.json fields (upstream home_page.dart writer)',
     expect(profile!.holonomic).toBe(false);
     expect(profile!.moduleLocations).toEqual([{ x: 0, y: 0.35 }, { x: 0, y: -0.35 }]);
   });
+
+  it('derives symmetric swerve moduleLocations from robotWheelbase + robotTrackwidth when explicit corners are absent (#509)', () => {
+    const profile = parseRobotProfile(
+      JSON.stringify({
+        robotWidth: 0.9,
+        robotLength: 0.9,
+        holonomicMode: true,
+        robotWheelbase: 0.6,
+        robotTrackwidth: 0.5,
+      }),
+      'a/settings.json',
+    );
+    expect(profile!.holonomic).toBe(true);
+    expect(profile!.moduleLocations).toEqual([
+      { x: 0.3, y: 0.25 },
+      { x: 0.3, y: -0.25 },
+      { x: -0.3, y: 0.25 },
+      { x: -0.3, y: -0.25 },
+    ]);
+  });
+
+  it('prefers explicit flat corners or legacy nested modules over robotWheelbase + robotTrackwidth on holonomic settings (#509)', () => {
+    const profile = parseRobotProfile(
+      JSON.stringify({
+        robotWidth: 0.9,
+        robotLength: 0.9,
+        holonomicMode: true,
+        robotWheelbase: 0.6,
+        robotTrackwidth: 0.5,
+        flModuleX: 0.28, flModuleY: 0.26,
+        frModuleX: 0.28, frModuleY: -0.26,
+        blModuleX: -0.29, blModuleY: 0.26,
+        brModuleX: -0.29, brModuleY: -0.26,
+      }),
+      'a/settings.json',
+    );
+    expect(profile!.moduleLocations).toEqual([
+      { x: 0.28, y: 0.26 },
+      { x: 0.28, y: -0.26 },
+      { x: -0.29, y: 0.26 },
+      { x: -0.29, y: -0.26 },
+    ]);
+
+    const legacyNested = parseRobotProfile(
+      JSON.stringify({
+        robotWidth: 0.9,
+        robotLength: 0.9,
+        holonomicMode: true,
+        robotWheelbase: 0.6,
+        robotTrackwidth: 0.5,
+        modules: [
+          { x: 0.27, y: 0.24 },
+          { x: 0.27, y: -0.24 },
+          { x: -0.27, y: 0.24 },
+          { x: -0.27, y: -0.24 },
+        ],
+      }),
+      'a/settings.json',
+    );
+    expect(legacyNested!.moduleLocations).toEqual([
+      { x: 0.27, y: 0.24 },
+      { x: 0.27, y: -0.24 },
+      { x: -0.27, y: 0.24 },
+      { x: -0.27, y: -0.24 },
+    ]);
+  });
+
+  it('leaves moduleLocations empty when symmetric swerve fields are partial, non-positive, or holonomicMode is omitted (#509)', () => {
+    for (const extra of [
+      { holonomicMode: true, robotWheelbase: 0.6 },
+      { holonomicMode: true, robotTrackwidth: 0.5 },
+      { holonomicMode: true, robotWheelbase: 0, robotTrackwidth: 0.5 },
+      { holonomicMode: true, robotWheelbase: 0.6, robotTrackwidth: -0.5 },
+      { robotWheelbase: 0.6, robotTrackwidth: 0.5 },
+    ]) {
+      const profile = parseRobotProfile(
+        JSON.stringify({ robotWidth: 0.9, robotLength: 0.9, ...extra }),
+        'a/settings.json',
+      );
+      expect(profile!.moduleLocations).toEqual([]);
+    }
+  });
 });
 
 describe('parseRobotProfile (Choreo project .chor, red book v1.15 companion read)', () => {

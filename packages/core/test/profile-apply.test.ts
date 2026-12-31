@@ -459,6 +459,26 @@ describe('resolveRobotConfig (motor, current, provenance)', () => {
     expect(applied.warnings[0]).toBe('regenerated with real robot config from profile "pathplanner"');
   });
 
+  it('symmetric swerve settings.json with robotWheelbase + robotTrackwidth achieves full-config timing (#509)', () => {
+    const sym = profile({
+      flModuleX: undefined,
+      flModuleY: undefined,
+      frModuleX: undefined,
+      frModuleY: undefined,
+      blModuleX: undefined,
+      blModuleY: undefined,
+      brModuleX: undefined,
+      brModuleY: undefined,
+      robotWheelbase: 0.6,
+      robotTrackwidth: 0.5,
+    });
+    const resolved = resolveRobotConfig(sym);
+    expect(resolved.provenance.moduleLocations).toBe('file');
+    expect(dynamicsConfigComplete(resolved.provenance)).toBe(true);
+    const applied = applyProfileToTrajectory(traj, sym);
+    expect(applied.timingSource).toBe('full-config');
+  });
+
   it('degenerate zero-duration regeneration gets an honest warning, not a valid plan', () => {
     // ≤~30 A: the torque-loss term cancels acceleration entirely and the
     // generator emits samples that never leave t=0 (upstream-identical

@@ -1,4 +1,4 @@
-import { Children, isValidElement, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import './LanguagePicker.css';
@@ -30,6 +30,7 @@ function SelectDropdown({ value, onValueChange, options, native }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState<string | null>(null);
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' });
@@ -38,9 +39,13 @@ function SelectDropdown({ value, onValueChange, options, native }: {
   const selected = options.find((option) => option.value === value);
   const label = native['aria-label'];
   const labelledBy = native['aria-labelledby'];
-  const close = () => { setOpen(false); setActive(null); };
+  const cancelBlurClose = () => {
+    if (blurTimer.current !== null) { clearTimeout(blurTimer.current); blurTimer.current = null; }
+  };
+  const close = () => { cancelBlurClose(); setOpen(false); setActive(null); };
   function expand(last = false) {
     if (native.disabled) return;
+    cancelBlurClose();
     setActive(enabled.find((option) => option.value === value)?.value ?? (last ? enabled.at(-1)?.value : enabled[0]?.value) ?? null);
     setPosition({ visibility: 'hidden' });
     setOpen(true);
@@ -49,6 +54,7 @@ function SelectDropdown({ value, onValueChange, options, native }: {
     if (option.disabled) return;
     onValueChange(option.value); close(); trigger.current?.focus({ preventScroll: true });
   }
+  useEffect(() => () => { cancelBlurClose(); }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -107,7 +113,32 @@ function SelectDropdown({ value, onValueChange, options, native }: {
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? `${id}-list` : undefined}
       aria-activedescendant={open && active !== null ? `${id}-option-${visible.findIndex((option) => option.value === active)}` : undefined}
       onClick={() => open ? close() : expand()}
-      onBlur={(event) => { if (!popover.current?.contains(event.relatedTarget as Node | null)) close(); }}
+      onBlur={(event) => {
+        if (!open) return;
+        const related = event.relatedTarget as Node | null;
+        if (related) {
+          if (!popover.current?.contains(related)) close();
+          return;
+        }
+        // On Windows Edge WebView2 (143+), UIA Invoke/Select on a portaled
+        // <button role="option" tabIndex={-1}> blurs the trigger with
+        // relatedTarget=null right before click reaches the option (#508).
+        // Defer closing by one macrotask so an imminent option click reaches
+        // pick(option); outside clicks still dismiss immediately on pointerdown,
+        // and window blur (!document.hasFocus()) still dismisses even when
+        // document.activeElement stays on the trigger.
+        cancelBlurClose();
+        blurTimer.current = setTimeout(() => {
+          blurTimer.current = null;
+          const activeEl = document.activeElement;
+          if (
+            !document.hasFocus() ||
+            (!trigger.current?.contains(activeEl) && !popover.current?.contains(activeEl))
+          ) {
+            close();
+          }
+        }, 0);
+      }}
       onKeyDown={(event) => {
         // Tab still reaches a parent dialog's focus trap. A second Escape
         // (with the list closed) belongs to that parent, as on a native select.
