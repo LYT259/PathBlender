@@ -139,6 +139,14 @@ describe('release-notes-for.mjs', () => {
     expect(out.status).toBe(0);
     expect(out.stdout).toContain("## What's new");
   });
+
+  it('every locale links to the case-sensitive /PathBlender/ web viewer URL (#491)', () => {
+    const out = run('0.2.0-beta.2', fixtureRegistry(), { PB_KNOWN_ISSUES: fixtureKnownIssues() });
+    expect(out.status).toBe(0);
+    expect(out.stdout).not.toContain('https://lyt259.github.io/pathblender/');
+    const matches = out.stdout.match(/https:\/\/lyt259\.github\.io\/PathBlender\//g) ?? [];
+    expect(matches).toHaveLength(8);
+  });
 });
 
 function fixtureKnownIssues(): string {
