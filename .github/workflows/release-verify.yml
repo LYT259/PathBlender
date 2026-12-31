@@ -743,9 +743,16 @@ jobs:
             exit 1
           fi
           read -r MEAN STD <<< "$(convert deb-screen.png -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
-          echo "deb screenshot: ${GEO}px, mean=$MEAN stddev=$STD (0-255)"
-          if [[ "$MEAN" -le 1 || "$STD" -le 1 ]]; then
-            echo "::error::deb screenshot looks black (mean=$MEAN stddev=$STD on 0-255, need both >1)"
+          read -r C_MEAN C_STD <<< "$(convert deb-screen.png -crop 1200x700+200+120 +repage -colorspace Gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
+          echo "deb screenshot: ${GEO}px, mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} (0-255)"
+          if [[ "$MEAN" -le 1 || "$STD" -le 1 || "$C_MEAN" -le 1 || "$C_STD" -le 2 ]]; then
+            echo "::error::deb screenshot looks black or blank-gray (mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} on 0-255, need full >1 and center std >2)"
+            cat deb-app.log
+            exit 1
+          fi
+          if grep -qE 'Could not create default EGL display|EGL_BAD_PARAMETER' deb-app.log; then
+            echo "::error::deb WebKitWebProcess EGL crash detected"
+            cat deb-app.log
             exit 1
           fi
           echo "deb: $PKG $DEB_VER, NOTICE ok, process alive, root-screen capture ${GEO}px (window $WIN)" | tee -a linux-results.log
@@ -795,6 +802,11 @@ jobs:
             exit 1
           fi
           echo "NOTICE content matches the installed DEB (tag binding: $RELEASE_TAG via the server-side digest chain)"
+          BUNDLED_WAYLAND="$(find squashfs-root -name 'libwayland-*.so*' | sort)"
+          if [[ -n "$BUNDLED_WAYLAND" ]]; then
+            echo "::error::AppImage bundles libwayland-*.so* which breaks Mesa/EGL on modern Linux (#503): $BUNDLED_WAYLAND"
+            exit 1
+          fi
           cd ..
           mkdir -p "$RUNNER_TEMP/appimage-home"
           HOME="$RUNNER_TEMP/appimage-home" GDK_BACKEND=x11 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 "$APPIMG" --appimage-extract-and-run > appimage-app.log 2>&1 &
@@ -820,9 +832,16 @@ jobs:
             exit 1
           fi
           read -r MEAN STD <<< "$(convert appimage-screen.png -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
-          echo "appimage screenshot: ${GEO}px, mean=$MEAN stddev=$STD (0-255)"
-          if [[ "$MEAN" -le 1 || "$STD" -le 1 ]]; then
-            echo "::error::appimage screenshot looks black (mean=$MEAN stddev=$STD on 0-255, need both >1)"
+          read -r C_MEAN C_STD <<< "$(convert appimage-screen.png -crop 1200x700+200+120 +repage -colorspace Gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
+          echo "appimage screenshot: ${GEO}px, mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} (0-255)"
+          if [[ "$MEAN" -le 1 || "$STD" -le 1 || "$C_MEAN" -le 1 || "$C_STD" -le 2 ]]; then
+            echo "::error::appimage screenshot looks black or blank-gray (mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} on 0-255, need full >1 and center std >2)"
+            cat appimage-app.log
+            exit 1
+          fi
+          if grep -qE 'Could not create default EGL display|EGL_BAD_PARAMETER' appimage-app.log; then
+            echo "::error::appimage WebKitWebProcess EGL crash detected"
+            cat appimage-app.log
             exit 1
           fi
           echo "appimage: NOTICE identical to installed DEB, tag binding via the server-side digest chain, process alive, root-screen capture ${GEO}px (window $WIN)" | tee -a linux-results.log
@@ -902,9 +921,16 @@ jobs:
             exit 1
           fi
           read -r MEAN STD <<< "$(convert rpm-screen.png -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
-          echo "rpm screenshot: ${GEO}px, mean=$MEAN stddev=$STD (0-255)"
-          if [[ "$MEAN" -le 1 || "$STD" -le 1 ]]; then
-            echo "::error::rpm screenshot looks black (mean=$MEAN stddev=$STD on 0-255, need both >1)"
+          read -r C_MEAN C_STD <<< "$(convert rpm-screen.png -crop 1200x700+200+120 +repage -colorspace Gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]' info:)"
+          echo "rpm screenshot: ${GEO}px, mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} (0-255)"
+          if [[ "$MEAN" -le 1 || "$STD" -le 1 || "$C_MEAN" -le 1 || "$C_STD" -le 2 ]]; then
+            echo "::error::rpm screenshot looks black or blank-gray (mean=$MEAN stddev=$STD center=${C_MEAN}/${C_STD} on 0-255, need full >1 and center std >2)"
+            cat rpm-app.log
+            exit 1
+          fi
+          if grep -qE 'Could not create default EGL display|EGL_BAD_PARAMETER' rpm-app.log; then
+            echo "::error::rpm WebKitWebProcess EGL crash detected"
+            cat rpm-app.log
             exit 1
           fi
           echo "rpm: version $RPM_VER, NOTICE ok, process alive, root-screen capture ${GEO}px (window $WIN)" | tee -a linux-results.log

@@ -194,13 +194,19 @@ jobs:
       - name: Install Linux bundle prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm squashfs-tools
       - run: npm ci
       - name: Build Linux installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: cd packages/desktop && npx tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage,rpm
+        run: |
+          set -euo pipefail
+          cd packages/desktop
+          npx tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage,rpm
+          for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
+            bash ../../scripts/fix-linux-appimage.sh "$f"
+          done
       - name: Stage artifacts
         run: |
           mkdir -p release

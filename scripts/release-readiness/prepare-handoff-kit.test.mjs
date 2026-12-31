@@ -282,6 +282,14 @@ test('buildKit: 20 个文件 + manifest，设计断言成立，期望值自洽',
     assert.equal('checks' in legacy, false, 'legacy simulation has no checks key');
     assert.equal(legacy.savedAt, m.savedAtStamp);
     assert.deepEqual(current.robots.map((r) => [r.teamNumber, r.samples.length, r.startDelayS]), [['1261', 95, 0], ['225', 55, 2], ['3303', 346, 0]]);
+    assert.equal(current.robots[0].sequence, undefined);
+    assert.deepEqual(current.robots[1].sequence, {
+      segments: [{ id: 'kit-seq-225-0', routeId: 'kit-route-225/TwoPiece.traj', waitBeforeS: 2 }],
+    }, '225 carries the same single-segment sequence that Arrange timeline writes (#504)');
+    assert.equal(current.robots[2].sequence, undefined);
+    assert.equal(m.expect.import[0].sequence, null);
+    assert.deepEqual(m.expect.import[1].sequence, [{ routeRelPath: '225/TwoPiece.traj', waitBeforeS: 2, playS: null }], 'expect.import normalizes segment routeId to stable routeRelPath (#504)');
+    assert.equal(m.expect.import[2].sequence, null);
     assert.deepEqual(current.robots.map((r) => r.id), ['kit-1261', 'kit-225', 'kit-3303'], 'ids are pinned, not random');
     assert.deepEqual(current.robots.map((r) => r.color), ['#C5A16A', '#A28CBA', '#8FA482'], 'slot colors follow import order');
     // 基线是「应用导入后会保存的会话」：带路线库、配置库、事件与警告，而不只是采样
@@ -453,10 +461,16 @@ test('生成器的导入复刻 = 应用真实的 robotsFromImport（三队）：
     interval: { mode: 'auto', index: 0 }, lengthUnit: 'm', headingUnit: 'rad', name: '3303.wpilog',
   });
   const real3303 = robotsFromImport([{ id: 'real-route-3303.wpilog', relPath: '3303.wpilog', trajectory: t3303 }], [], false, 2)[0];
-  // 225 起步延迟 2 s 是 kit 的设计调整（手册第 4 节 D4），不是导入结果
-  const real225 = { ...importTeam(INPUT_FILES['225'], true, 1), startDelayS: 2 };
+  // 225 起步延迟 2 s 模拟应用编排时间轴提交（packages/web/src/auto-sequence-state.ts applySequenceSegments，手册第 4 节 D4，#504）
+  const imported225 = importTeam(INPUT_FILES['225'], true, 1);
+  const real225 = {
+    ...imported225,
+    startDelayS: 2,
+    sequence: { segments: [{ id: 'ui-seq-225', routeId: imported225.routeId, waitBeforeS: 2 }] },
+  };
   const reals = [importTeam(INPUT_FILES['1261'], true, 0), real225, real3303];
-  const realPb = JSON.parse(core.serializeSession(reals, 'rebuilt-2026')).robots;
+  const realSession = JSON.parse(core.serializeSession(reals, 'rebuilt-2026', undefined, { checkConditions: { toleranceS: 0.5, fieldVariant: 'andymark' } }));
+  const realPb = realSession.robots;
   const kit = await buildKit(core, read, REPO_ROOT);
   const kitPb = JSON.parse(kit.files.get('session/current-with-checks.pb').bytes.toString('utf8')).robots;
   // 逐项比对，不经生成器的任何函数：随机 id 与槽位色不在其中
@@ -472,6 +486,8 @@ test('生成器的导入复刻 = 应用真实的 robotsFromImport（三队）：
   for (const [i, team] of ['1261', '225', '3303'].entries()) {
     assert.deepEqual(facts(realPb[i]), facts(kitPb[i]), `队伍 ${team}`);
   }
+  const { diffImport } = await import('./verify-handoff-result.mjs');
+  assert.deepEqual(diffImport(kit.manifest, realSession), [], '应用真实导入 + 编排时间轴设 225 +2 s 后，diffImport 必须 0 差异 (#504)');
   assertExampleAutoContract(realPb[0]); // 真实导入链本身满足同一契约
 });
 
