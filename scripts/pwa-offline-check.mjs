@@ -438,6 +438,10 @@ async function scenario(mount) {
     const newVersion = 'pb-switch-1';
     srv.setVersion(mount, newVersion);
     await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update()));
+    // Unload the app before warming finishes: its 3D canvas otherwise keeps fetching model files
+    // that the new worker's cacheFirst adds to the fresh cache, mixing page traffic into warm counts.
+    // A plain same-origin page outside the app scope still reads origin-wide Cache Storage via storageInfo.
+    await page.goto(`${origin}${OTHER}`, { waitUntil: 'domcontentloaded' });
     // The worker's cache after the switch: one cache, holding the shell, that did not exist before.
     const switched = await waitFor('switched', async () => {
       const info = await storageInfo(page);
@@ -447,7 +451,8 @@ async function scenario(mount) {
     check('a new worker version installs, activates and replaces the old cache', !!switched, `${oldNames.join(', ')} → ${switched?.name ?? [...workerCaches(switched ?? before, base), '(none new)'].join(', ')}`);
     check('the new version precaches the shell again', !!switched && switched.info.caches[switched.name].some((p) => /assets\/index-[^/]+\.js$/.test(p)));
     // Warming runs in the background of activate; a visitor would normally still be online here.
-    const rewarmed = await waitCached(page, base, (paths) => paths.some((p) => /assets\/welcome-example-/.test(p)), 20000);
+    // Wait for the 2026 artwork and a stable entry count too — welcome-example alone lands before found PNGs.
+    const rewarmed = await waitWarmed(page, base);
     const warmedInfo = await storageInfo(page);
     check('the new version warms the lazy build assets again', !!rewarmed, `${workerCaches(warmedInfo, base).map((k) => warmedInfo.caches[k].length).join(' + ') || 0} entries`);
     check('the cache switch leaves another app\'s cache alone', !!switched?.info.caches['other-app-cache-v1']);
@@ -578,7 +583,10 @@ async function waitWarmed(page, base, ms = 30000) {
     const paths = workerEntries(await storageInfo(page), base);
     calm = paths.length === last ? calm + 1 : 0;
     last = paths.length;
-    if (calm >= 2 && paths.some((p) => /assets\/welcome-example-/.test(p)) && paths.some((p) => /assets\/gifenc\.esm-/.test(p))) return true;
+    if (calm >= 2
+      && paths.some((p) => /assets\/welcome-example-/.test(p))
+      && paths.some((p) => /assets\/gifenc\.esm-/.test(p))
+      && paths.some((p) => /2026[^/]*\.png$/.test(p))) return true;
     if (Date.now() > end) return false;
     await wait(400);
   }
