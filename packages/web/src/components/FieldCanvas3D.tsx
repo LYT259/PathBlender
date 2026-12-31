@@ -765,11 +765,16 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     // hovering the ViewCube never forces a full 3D scene re-render (#497).
     let raf = 0;
     let disposed = false;
+    let inLoop = false;
+    let lastFrameT = performance.now();
     let needsDraw = true;
     let needsCubeDraw = true;
     let loopFn: (() => void) | null = null;
     const scheduleFrame = () => {
       if (disposed || !activeRef.current || raf !== 0 || !loopFn) return;
+      // Waking from idle sleep: reset lastFrameT so time-based easing (e.g.
+      // trackpad pinch chase) does not absorb the whole idle gap in frame 1.
+      if (!inLoop) lastFrameT = performance.now();
       raf = requestAnimationFrame(loopFn);
     };
     const markDirty = () => {
@@ -935,8 +940,6 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
         camera.lookAt(controls.target);
       }
     };
-
-    let lastFrameT = performance.now();
 
     // Draw only when the camera moved or something was marked dirty —
     // the heavy field model made render-per-frame starve all macrotasks.
@@ -1127,58 +1130,63 @@ export const FieldCanvas3D = forwardRef<FieldCanvas3DHandle, Props>(function Fie
     const loop = () => {
       raf = 0;
       if (disposed || !activeRef.current) return;
-      const now = performance.now();
-      const dt = now - lastFrameT;
-      lastFrameT = now;
-      // ViewCube tween: ease the camera along the shortest spherical arc.
-      if (tween) {
-        const t = Math.min(1, (performance.now() - tween.start) / 300);
-        const e = 1 - Math.pow(1 - t, 3); // ease-out cubic
-        const sph = new THREE.Spherical(
-          THREE.MathUtils.lerp(tween.from.radius, tween.to.radius, e),
-          THREE.MathUtils.lerp(tween.from.phi, tween.to.phi, e),
-          THREE.MathUtils.lerp(tween.from.theta, tween.to.theta, e),
-        );
-        camera.position.setFromSpherical(sph).add(controls.target);
-        camera.lookAt(controls.target);
-        needsDraw = true;
-        if (t >= 1) tween = null;
-      }
-      // Pinch chase: step the remaining zoom toward its target this frame.
-      if (pinchChase.factor !== 1) {
-        const stepped = chaseStep(pinchChase.factor, dt);
-        applyPinchStep(stepped.step);
-        pinchChase.factor = stepped.remaining;
-        needsDraw = true;
-      }
-      if (shadowDirty) {
-        // Consumed by the render below: the shadow map re-bakes only on
-        // frames where the content moved — camera motion alone never does.
-        shadowDirty = false;
-        renderer.shadowMap.needsUpdate = true;
-      }
-      const moved = controls.update();
-      // DPR can change without a resize (window dragged between Retina and
-      // 1x displays) — ResizeObserver misses it, leaving the buffer at the
-      // stale density. Re-sync the pixel ratio — ALWAYS the full DPR,
-      // gestures included; setPixelRatio re-allocates the buffer.
-      const dprWant = window.devicePixelRatio || 1;
-      if (renderer.getPixelRatio() !== dprWant) {
-        renderer.setPixelRatio(dprWant);
-        needsDraw = true;
-      }
-      const cubeDprWant = Math.min(window.devicePixelRatio || 1, 3);
-      if (cubeRenderer.getPixelRatio() !== cubeDprWant) {
-        cubeRenderer.setPixelRatio(cubeDprWant);
-        needsCubeDraw = true;
-      }
-      if (needsDraw || moved) {
-        drawFrame();
-      } else if (needsCubeDraw) {
-        drawCube();
-      }
-      if (tween !== null || pinchChase.factor !== 1 || moved || needsDraw || needsCubeDraw) {
-        scheduleFrame();
+      inLoop = true;
+      try {
+        const now = performance.now();
+        const dt = Math.min(Math.max(0, now - lastFrameT), 100);
+        lastFrameT = now;
+        // ViewCube tween: ease the camera along the shortest spherical arc.
+        if (tween) {
+          const t = Math.min(1, (performance.now() - tween.start) / 300);
+          const e = 1 - Math.pow(1 - t, 3); // ease-out cubic
+          const sph = new THREE.Spherical(
+            THREE.MathUtils.lerp(tween.from.radius, tween.to.radius, e),
+            THREE.MathUtils.lerp(tween.from.phi, tween.to.phi, e),
+            THREE.MathUtils.lerp(tween.from.theta, tween.to.theta, e),
+          );
+          camera.position.setFromSpherical(sph).add(controls.target);
+          camera.lookAt(controls.target);
+          needsDraw = true;
+          if (t >= 1) tween = null;
+        }
+        // Pinch chase: step the remaining zoom toward its target this frame.
+        if (pinchChase.factor !== 1) {
+          const stepped = chaseStep(pinchChase.factor, dt);
+          applyPinchStep(stepped.step);
+          pinchChase.factor = stepped.remaining;
+          needsDraw = true;
+        }
+        if (shadowDirty) {
+          // Consumed by the render below: the shadow map re-bakes only on
+          // frames where the content moved — camera motion alone never does.
+          shadowDirty = false;
+          renderer.shadowMap.needsUpdate = true;
+        }
+        const moved = controls.update();
+        // DPR can change without a resize (window dragged between Retina and
+        // 1x displays) — ResizeObserver misses it, leaving the buffer at the
+        // stale density. Re-sync the pixel ratio — ALWAYS the full DPR,
+        // gestures included; setPixelRatio re-allocates the buffer.
+        const dprWant = window.devicePixelRatio || 1;
+        if (renderer.getPixelRatio() !== dprWant) {
+          renderer.setPixelRatio(dprWant);
+          needsDraw = true;
+        }
+        const cubeDprWant = Math.min(window.devicePixelRatio || 1, 3);
+        if (cubeRenderer.getPixelRatio() !== cubeDprWant) {
+          cubeRenderer.setPixelRatio(cubeDprWant);
+          needsCubeDraw = true;
+        }
+        if (needsDraw || moved) {
+          drawFrame();
+        } else if (needsCubeDraw) {
+          drawCube();
+        }
+        if (tween !== null || pinchChase.factor !== 1 || moved || needsDraw || needsCubeDraw) {
+          scheduleFrame();
+        }
+      } finally {
+        inLoop = false;
       }
     };
     loopFn = loop;

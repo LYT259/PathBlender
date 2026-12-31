@@ -230,4 +230,60 @@ describe('FieldCanvas3D demand-driven render & ViewCube hover isolation (#497)',
       nowSpy.mockRestore();
     }
   });
+
+  it('waking from idle on trackpad pinch resets lastFrameT so pinch chase eases across multiple frames', () => {
+    let fakeNow = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      render(
+        <I18nProvider>
+          <ThemeProvider>
+            <FieldCanvas3D field={REBUILT_2026} robots={[]} currentT={0} active />
+          </ThemeProvider>
+        </I18nProvider>,
+      );
+      const mainRenderer = renderers[0]!;
+      raf.drain(5);
+      expect(raf.pending.size).toBe(0);
+      mainRenderer.render.mockClear();
+
+      const canvas = mainRenderer.domElement;
+      canvas.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+      // Stay idle for 10 seconds so any stale lastFrameT would cause dt=10000ms.
+      fakeNow = 11_000;
+      const gStart = Object.assign(new Event('gesturestart', { cancelable: true }), {
+        scale: 1,
+        clientX: 400,
+        clientY: 300,
+      });
+      const gChange = Object.assign(new Event('gesturechange', { cancelable: true }), {
+        scale: 1.5,
+        clientX: 400,
+        clientY: 300,
+      });
+      canvas.dispatchEvent(gStart);
+      canvas.dispatchEvent(gChange);
+      expect(raf.pending.size).toBe(1);
+
+      // First frame 16ms later must NOT snap-consume the whole pinch chase in one step.
+      fakeNow = 11_016;
+      raf.flushOne();
+      expect(mainRenderer.render).toHaveBeenCalledTimes(1);
+      expect(raf.pending.size).toBe(1);
+
+      // Stepping at 16ms intervals eases smoothly across multiple frames then sleeps cleanly.
+      let extraFrames = 0;
+      while (raf.pending.size > 0 && extraFrames < 80) {
+        fakeNow += 16;
+        raf.flushOne();
+        extraFrames++;
+      }
+      expect(extraFrames).toBeGreaterThanOrEqual(3);
+      expect(raf.pending.size).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

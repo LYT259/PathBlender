@@ -974,7 +974,7 @@ const buildScanPlan = () => page.evaluate(() => {
   for (const fx of [0.3, 0.5, 0.7]) {
     for (let fy = 0.82; fy <= 0.951; fy += 0.01) {
       const entry = rayEntry(fx, fy);
-      if (entry && isRim(entry)) points.push({ fx, fy, rim: true });
+      if (entry && entry[1] <= -0.60) points.push({ fx, fy, rim: isRim(entry) });
     }
   }
   return points;

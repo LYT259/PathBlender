@@ -15,6 +15,7 @@ const JSDOM_TS_TESTS = [
   'test/bumper-appearance.test.ts',
   'test/callout-overlap.test.ts',
   'test/download.test.ts',
+  'test/example-loader.test.ts',
   'test/focus-modality.test.ts',
   'test/i18n.test.ts',
   'test/legacy-storage.test.ts',

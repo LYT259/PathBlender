@@ -22,10 +22,15 @@ smoke() {
     fi
     sleep 1
   done
+  test "$ready" = 1
+  # Brief settle after first non-black frame so WebKitGTK finishes initial paint
+  # and stays alive before we capture the final artifact screenshot.
+  sleep 2
   pgrep -f pathblender-desktop > /dev/null
   xdotool search --onlyvisible --name PathBlender > /dev/null
-  test "$ready" = 1
+  import -window root "candidate-linux-$label.png"
   test "$(identify -format '%wx%h' "candidate-linux-$label.png")" = 1600x900
+  read -r mean std < <(convert "candidate-linux-$label.png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info:)
   test "$mean" -gt 1 && test "$std" -gt 1
   pkill -f pathblender-desktop
   for _ in $(seq 1 10); do

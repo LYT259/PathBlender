@@ -27,10 +27,10 @@ permissions:
   contents: write
 
 jobs:
-  # Quality gate before any artifact is built: releases fire automatically
-  # (beta-channel pre-releases on batched beta.N tags), so the workflow itself
-  # must never package a tree that fails the repo's own checks — same gate
-  # deploy.yml runs before a Pages deploy.
+  # Quality gate (runs in parallel with platform builds; publish waits for all four):
+  # releases fire automatically (beta-channel pre-releases on batched beta.N tags),
+  # so the workflow itself must never publish a tree that fails the repo's own
+  # checks — same gate deploy.yml runs before a Pages deploy.
   checks:
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
