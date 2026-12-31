@@ -19,7 +19,7 @@
  * “预期”，并断言设计成立（恰好一处 1261×3303 的碰撞、C 队起步延迟 4 s 后消失）；
  * 设计不成立就直接失败，不生成半套输入。
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -344,4 +344,12 @@ const cli = async () => {
   }, null, 2));
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) cli();
+const isCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+if (isCliEntry) cli();

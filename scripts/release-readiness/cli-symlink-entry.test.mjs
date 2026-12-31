@@ -1,4 +1,4 @@
-// #487：release-readiness CLI 脚本经符号链接路径执行时的入口回归测试（node:test）。
+// #487：release-readiness CLI 脚本与 field-handoff/generate-inputs.mjs 经符号链接路径执行时的入口回归测试（node:test）。
 // 同时对照真实路径：真实路径必须正常执行，符号链接路径必须给出相同退出码与结果（不再静默退出 0）。
 // macOS/Linux 必须真实创建软链；Windows 若因权限/策略不允许创建软链，显式记录原因并跳过该软链子项。
 import { test } from 'node:test';
@@ -261,6 +261,104 @@ test('符号链接入口：prepare-handoff-kit 经真实路径与软链路径都
       // 用真实校验器验证这个经软链生成的 kit 自检与自测通过
       assert.equal(runNode(REAL.verify, ['--kit', outDir, '--verify-kit']).code, 0);
       assert.equal(runNode(REAL.verify, ['--kit', outDir, '--selftest']).code, 0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const FH_DIR = join(SCRIPTS_DIR, 'field-handoff');
+const GEN_INPUTS_NAME = 'generate-inputs.mjs';
+const REAL_GEN_INPUTS = join(FH_DIR, GEN_INPUTS_NAME);
+
+/** 为 scripts/field-handoff/generate-inputs.mjs 搭出两种目录软链与一种单文件软链入口。 */
+function buildGenerateInputsLinkLayouts(root) {
+  const scriptsLink = join(root, 'scripts-link');
+  const fhLink = join(root, 'fh-link');
+  const fileLink = join(root, `file-${GEN_INPUTS_NAME}`);
+  const r1 = makeSymlink(SCRIPTS_DIR, scriptsLink, 'dir');
+  if (r1) return { skipReason: r1 };
+  const r2 = makeSymlink(FH_DIR, fhLink, 'dir');
+  if (r2) return { skipReason: r2 };
+  const r3 = makeSymlink(REAL_GEN_INPUTS, fileLink, 'file');
+  if (r3) return { skipReason: r3 };
+  const layouts = {
+    '目录软链 scripts/': join(scriptsLink, 'field-handoff', GEN_INPUTS_NAME),
+    '目录软链 field-handoff/': join(fhLink, GEN_INPUTS_NAME),
+    '单文件软链': fileLink,
+  };
+  for (const [label, p] of Object.entries(layouts)) {
+    assert.ok(p !== realpathSync(p), `${label}：调用路径本身含符号链接段`);
+    assert.equal(realpathSync(p), realpathSync(REAL_GEN_INPUTS), `${label}：软链指向 generate-inputs.mjs`);
+  }
+  return { layouts };
+}
+
+test('符号链接入口：generate-inputs.mjs 非法参数在真实路径与目录/单文件软链路径下均退出 2 且 stderr 非空', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-cli-symlink-gen-args-'));
+  try {
+    const built = buildGenerateInputsLinkLayouts(dir);
+    if (built.skipReason) { t.diagnostic(built.skipReason); t.skip(built.skipReason); return; }
+    for (const badArgs of [['--unknown-flag-must-fail'], ['--out']]) {
+      const real = runNode(REAL_GEN_INPUTS, badArgs);
+      assert.equal(real.code, 2, `真实路径 ${JSON.stringify(badArgs)} 退出 2`);
+      assert.ok(real.err.length > 0, '真实路径 stderr 非空');
+      for (const [label, scriptPath] of Object.entries(built.layouts)) {
+        const r = runNode(scriptPath, badArgs);
+        assert.equal(r.code, 2, `${label} ${JSON.stringify(badArgs)} 退出 2（修前为 0 静默）`);
+        assert.ok(r.err.length > 0, `${label} stderr 非空`);
+        assert.equal(r.out, '', `${label} stdout 为空`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('符号链接入口：generate-inputs.mjs 经真实路径与目录/单文件软链路径传 --out 均真实写出输入文件与 manifest.json', NEEDS_CORE, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-cli-symlink-gen-out-'));
+  try {
+    const built = buildGenerateInputsLinkLayouts(dir);
+    if (built.skipReason) { t.diagnostic(built.skipReason); t.skip(built.skipReason); return; }
+    const checkInputs = (outDir) => {
+      const inputsDir = join(outDir, 'inputs');
+      const manifestPath = join(inputsDir, 'manifest.json');
+      assert.ok(existsSync(manifestPath), `${manifestPath} 已写出`);
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      assert.ok(Array.isArray(manifest.files) && manifest.files.length === 12, `manifest 列出 12 个输入文件（实际 ${manifest.files?.length}）`);
+      for (const f of manifest.files) {
+        const abs = join(inputsDir, f.path);
+        assert.ok(existsSync(abs), `${f.path} 已写出`);
+        const bytes = readFileSync(abs);
+        assert.equal(bytes.length, f.bytes, `${f.path} 字节数一致`);
+        assert.equal(sha256(bytes), f.sha256, `${f.path} sha256 一致`);
+      }
+      for (const rel of [
+        '1261/deploy/pathplanner/autos/Example Auto.auto',
+        '225/TwoPiece.traj',
+        '3303.wpilog',
+        'reference/1261_practice.wpilog',
+      ]) {
+        assert.ok(existsSync(join(inputsDir, rel)), `关键输入 ${rel} 存在`);
+      }
+      return manifest.files;
+    };
+    const realOut = join(dir, 'real-inputs');
+    assert.equal(existsSync(realOut), false, '真实输出目录事先不存在');
+    const realRun = runNode(REAL_GEN_INPUTS, ['--out', realOut]);
+    assert.equal(realRun.code, 0, `真实路径生成输入退出 0：${realRun.err}`);
+    assert.ok(realRun.out.length > 0, '真实路径 stdout 非空');
+    const expectedFiles = checkInputs(realOut);
+
+    let seq = 0;
+    for (const [label, scriptPath] of Object.entries(built.layouts)) {
+      seq += 1;
+      const outDir = join(dir, `inputs-symlink-${seq}`);
+      assert.equal(existsSync(outDir), false, `${label} 输出目录事先不存在`);
+      const r = runNode(scriptPath, ['--out', outDir]);
+      assert.equal(r.code, 0, `${label} generate-inputs.mjs 退出 0（修前为 0 但未写任何文件）：${r.err}`);
+      assert.ok(r.out.length > 0, `${label} stdout 非空`);
+      assert.deepEqual(checkInputs(outDir), expectedFiles, `${label} 写出的输入清单与真实路径一致`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
