@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SelectControl } from '../src/components/SelectControl';
 
@@ -102,5 +102,59 @@ describe('SelectControl dropdown', () => {
     </SelectControl>);
     fireEvent.click(screen.getByRole('combobox', { name: 'Locked' }));
     expect(screen.queryByRole('listbox')).toBeNull();
+  });
+  it('keeps the listbox open across a null-relatedTarget blur so UIA/assistive clicks pick the option (#508)', () => {
+    vi.useFakeTimers();
+    try {
+      const { control, change } = fixture();
+      control.focus();
+      fireEvent.click(control);
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      // Simulates Windows Edge WebView2 UIA Invoke/Select blurring the trigger
+      // with relatedTarget=null right before dispatching click to the portaled option.
+      fireEvent.blur(control, { relatedTarget: null });
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('option', { name: /Current paths/ }));
+      expect(change).toHaveBeenCalledExactlyOnceWith('paths');
+      expect(screen.queryByRole('listbox')).toBeNull();
+      act(() => { vi.runAllTimers(); });
+      expect(change).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('closes after a null-relatedTarget blur when no option click follows (#508)', () => {
+    vi.useFakeTimers();
+    try {
+      const { control, change } = fixture();
+      control.focus();
+      fireEvent.click(control);
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      control.blur();
+      fireEvent.blur(control, { relatedTarget: null });
+      act(() => { vi.runAllTimers(); });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('closes synchronously when focus moves directly to another element outside the popover (#508)', () => {
+    const change = vi.fn();
+    render(<div>
+      <SelectControl aria-label="Channel" value="stable" onValueChange={change}>
+        <option value="stable">Stable</option>
+        <option value="beta">Beta</option>
+      </SelectControl>
+      <button type="button">Outside</button>
+    </div>);
+    const control = screen.getByRole('combobox', { name: 'Channel' });
+    const outside = screen.getByRole('button', { name: 'Outside' });
+    control.focus();
+    fireEvent.click(control);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.blur(control, { relatedTarget: outside });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(change).not.toHaveBeenCalled();
   });
 });

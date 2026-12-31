@@ -340,8 +340,10 @@ function choreoProjectProfile(
  * - bumperOffsetX/bumperOffsetY — bumper-box center offset, consumed one
  *   level up by ppBumperOffsets as geometry only; no timing effect
  *   (PathPlannerLib never reads them at v2025.2.7).
- * - robotTrackwidth — consumed one level up (diff-drive module layout when
- *   holonomicMode is false), not a scalar dynamics field.
+ * - robotWheelbase / robotTrackwidth — consumed one level up (diff-drive
+ *   module layout when holonomicMode is false, and symmetric swerve corner
+ *   fallback when holonomicMode is true without explicit flModuleX..brModuleY),
+ *   not scalar dynamics fields.
  */
 function ppDynamics(source: Record<string, unknown>): {
   dynamics?: ProfileDynamics;
@@ -471,6 +473,26 @@ export function parseRobotProfile(text: string, fileName: string): RobotProfile 
         moduleLocations = [
           { x: 0, y: trackwidth / 2 },
           { x: 0, y: -trackwidth / 2 },
+        ];
+      }
+    } else if (holonomic === true && moduleLocations.length === 0) {
+      // PathPlanner 2025.0–2025.1 symmetric swerve templates emit
+      // robotWheelbase (X, front-to-back) and robotTrackwidth (Y, left-to-right)
+      // without explicit flModuleX..brModuleY corners (#509). All-or-nothing:
+      // both must be finite positive numbers or moduleLocations stays empty.
+      const wheelbase = num(source.robotWheelbase ?? root.robotWheelbase, Number.NaN);
+      const trackwidth = num(source.robotTrackwidth ?? root.robotTrackwidth, Number.NaN);
+      if (
+        Number.isFinite(wheelbase) && wheelbase > 0 &&
+        Number.isFinite(trackwidth) && trackwidth > 0
+      ) {
+        const hx = wheelbase / 2;
+        const hy = trackwidth / 2;
+        moduleLocations = [
+          { x: hx, y: hy },
+          { x: hx, y: -hy },
+          { x: -hx, y: hy },
+          { x: -hx, y: -hy },
         ];
       }
     }
