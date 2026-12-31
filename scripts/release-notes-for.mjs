@@ -106,7 +106,7 @@ if (manifest && manifest.version !== version) throw new Error('release artifact 
 const assets = manifest ? [
   ['macos', manifest.macos.dmg], ['windows', manifest.windows.nsis], ['windowsOffline', manifest.windows.nsisOffline],
   ['deb', manifest.linux.deb], ['appimage', manifest.linux.appimage], ['rpm', manifest.linux.rpm],
-] : [['macosLegacy', `PathBlender_${version}_aarch64.dmg`]];
+] : [['macos', `PathBlender_${version}_universal.dmg`]];
 if (assets.some(([, name]) => typeof name !== 'string' || !/^[\w.+-]+$/.test(name))) throw new Error('invalid release artifact name');
 
 const knownIssuesPath = process.env.PB_KNOWN_ISSUES ? resolve(process.env.PB_KNOWN_ISSUES) : join(root, 'docs/release-notes/known-issues.md');
