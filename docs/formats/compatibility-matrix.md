@@ -55,7 +55,7 @@
 | `.path` | `2025.0` 基准变体 | 合成 | 缺配置 / 仅尺寸和质量 / 完整配置 | 分别为 `default-config` / `partial-config` / `full-config`；部分配置明确列出默认回填项 | 部分配置尺寸 `0.82×0.94 m`、质量 `61.2 kg` | 已核查（合成边界） | 不把任一字段识别成功写成完整实车校准 | 新增 PathPlanner 套件 |
 | `settings.json` | 2024 嵌套、2023 及更早形状 | 既有合成测试 | `robotConfig/generationSettings` 或顶层 `moduleLocations` | 当前代码有兼容分支 | 缺尺寸逐项回退，缺失 `holonomicMode` 不擅自变为差速 | 已核查（合成）；真实版本待实测 | 不能宣称对应正式发行版已验证 | `packages/core/test/robot-profile.test.ts` |
 | `settings.json` | 完整实物变体 | 合成 | 负电流、未知电机 | 电流标为 `invalid` 并回退 `60 A`；未知电机标为 `unsupported` 并警告 | `driveCurrentLimit=-5`；电机 `madeUp2027` | 已核查（合成边界） | 回退后仍是部分估算 | 新增 PathPlanner 套件 |
-| `settings.json` | 完整实物变体 | 合成 | 非零 `bumperOffsetX/Y` | **准确应用**进入统一碰撞几何（随航向旋转，不改轨迹动力学/计时），`geometrySource=file`；非法非有限偏移明确拒绝；单队左右镜像同步取反 `offsetY` 与模块 y（#473） | 输入 `(0.1,-0.05) m`；输出 `offsetX=0.1, offsetY=-0.05` | 已核查（合成边界），#458 已修 | 真实队伍非零偏移实物样本仍待补 | `packages/core/test/robot-profile-bumper-offset.test.ts`、`mirror-geometry.test.ts` |
+| `settings.json` | 完整实物变体 | 合成 | 非零 `bumperOffsetX/Y` | **准确应用**进入统一碰撞几何（随航向旋转，不改轨迹动力学/计时），`geometrySource=file`；非法/非有限/超半宽偏移记入 `rejectedGeometryFields`、该轴回退 `0` 并输出 `bumper offset ... not applied` 警告（不抛 `ParseError`）；单队左右镜像同步取反 `offsetY` 与模块 y（#473） | 输入 `(0.1,-0.05) m`；输出 `offsetX=0.1, offsetY=-0.05` | 已核查（合成边界），#458 已修 | 真实队伍非零偏移实物样本仍待补 | `packages/core/test/robot-profile-bumper-offset.test.ts`、`mirror-geometry.test.ts` |
 | `.auto` | `2025.0` 基准变体 | 合成 | 缺失引用 | **明确拒绝** `ParseError`，消息含缺失路径名和同批导入提示 | `Pickup` 可定位 | 已核查 | 不借用其他调用的同名路径 | 新增 PathPlanner 套件 |
 | `.auto` | 同上 | 合成 | 同一例程重复引用 `Pickup` | resolver 只解析一次，结构保留两个路径段 | 总时长 `2×Pickup + 0.25 s` | 已核查 | 重复引用是合法复用，不等于同名文件消歧 | 同上 |
 | `.auto` | 同上 | 合成 | 两次调用均引用 `Shared`，resolver 分别给 Pickup/Score | 每次调用使用自己的依赖，无跨调用缓存 | 两条终点和时长不同 | 已核查（Core 边界） | 真实文件选择器的重复文件名消歧仍需界面/文件夹实测 | 同上 |
@@ -74,7 +74,7 @@
 | `.traj` | `3` 基准变体 | 合成 | 重复时间 `[0,0,1]` | **明确拒绝** `ParseError`，定位重复样本下标与时间戳（不再静默跳变） | 抛出 `ParseError` | 已核查，#446 已修 | — | 同上 |
 | `.traj` / `.ghostauto` | `3` / `1.0` 基准变体 | 合成 | 倒序时间 `[1,0]` | Choreo `.traj` **明确拒绝** `ParseError`（#446 已修）；`.ghostauto` 倒序时间仍待统一核查与登记 | `.traj` 抛出 `ParseError` | Choreo #446 已修；`.ghostauto` 同源边界待统一核查 | `.ghostauto` 仍按既有逻辑处理异常时间 | 同上 |
 | `.traj` | `3` 基准变体 | 合成 | 某行 `t` 非数值；其他行 heading/vx 为字符串 | 一行损坏整文件**明确拒绝** `ParseError`，点名样本下标与字段（不再丢行或静默归零） | 抛出 `ParseError` | 已核查，#447 已修 | — | 同上 |
-| `.traj` | `3` 基准变体 | 合成 | 缺失、未知或 null `sampleType`，样本为 `vl/vr` | 发出单条有界驱动推断警告并按差速解析（含场地系 `vx/vy` 与 `holonomic: false`）；旧版 `0`/`v2025.0.0` 缺 `omega` 差速明确报 `not-yet-supported` 提示在 Choreo 重新生成 | 含驱动推断警告或 `not-yet-supported` 诊断 | 已核查（合成），#447/#478/#485 已修；真实旧差速实物仍待补 | 不把构造变体等同于上游旧发行版实物 | 同上；`packages/core/test/choreo-diff-frame.test.ts` |
+| `.traj` | `3` 基准变体 | 合成 | 缺失、未知或 null `sampleType`，样本为 `vl/vr` | 缺失 / `null` / 非字符串 `sampleType` 时发出单条有界驱动推断警告并按差速解析（含场地系 `vx/vy` 与 `holonomic: false`）；未知字符串 `sampleType`（如 `"Tank"`/`"swerve"`/`""`）**明确拒绝**（`ParseError('not-yet-supported')`）；旧版 `0`/`v2025.0.0` 缺 `omega` 差速亦报 `not-yet-supported` 提示在 Choreo 重新生成 | 推断分支含驱动警告；未知字符串与旧版缺 `omega` 抛 `ParseError('not-yet-supported')` | 已核查（合成），#447/#478/#485 已修；真实旧差速实物仍待补 | 不把构造变体等同于上游旧发行版实物 | 同上；`packages/core/test/choreo-diff-frame.test.ts` |
 | 统一轨迹 | Choreo 实物 + 合成角度 | 混合 | `+π/-π` 跨界、红方视图、会话往返 | 角度按最短弧插值；红方做 180° 变换，速度反向、角速度不变；返回蓝方时数值在浮点误差内恢复 | 跨界的中间朝向绝对值为 `π`；往返位置/朝向误差按 `1e-12` 精度断言 | 已核查 | 不宣称 IEEE 字节逐位可逆 | 新增 Choreo 套件 |
 | 外部文本 | 各 JSON 格式 | 合成 | 名称和事件中含命令外观字符串 | 字符串只作为数据保留，测试的全局探针未被写入 | `globalThis.__pathBlenderFormatProbe` 保持 undefined | 已核查（指定载荷） | 不等同于对所有未来解析代码的形式化安全证明 | 新增 Choreo 套件；解析器只用 `JSON.parse` |
 
@@ -95,12 +95,12 @@
 | Issue | 最小输入 | `0.1.10-beta.30` 候选修复后实测结果 | 回归证据 |
 | --- | --- | --- | --- |
 | [#446](https://github.com/LYT259/PathBlender/issues/446) | Choreo 时间 `[0,0,1]` 或 `[1,0]` | 明确拒绝（`ParseError`，点名重复/倒序样本下标与时间） | `format-compat-choreo.test.ts` |
-| [#447](https://github.com/LYT259/PathBlender/issues/447) | 坏 `t/x/heading/vx`、缺 version、未知 sampleType | 关键字段损坏整文件拒绝；缺/未知 version 与推断驱动形式均给单条有界警告 | `format-compat-choreo.test.ts` |
+| [#447](https://github.com/LYT259/PathBlender/issues/447) | 坏 `t/x/heading/vx`、缺 version、未知/缺 `sampleType` | 关键字段损坏整文件拒绝；缺/未知 version 与缺/`null`/非字符串 `sampleType` 推断驱动均给单条有界警告；未知字符串 `sampleType` 明确拒绝（`not-yet-supported`） | `format-compat-choreo.test.ts` |
 | [#448](https://github.com/LYT259/PathBlender/issues/448) | `.auto` 引用 `toString` | 按自有键查表调用 resolver，缺失时抛带路径名的 `ParseError` | `format-compat-pathplanner.test.ts` |
 | [#449](https://github.com/LYT259/PathBlender/issues/449) | `Pickup.path` 首个 `anchor.x="not-a-number"` | 明确拒绝非法承重几何（`ParseError`），不再静默归零 | `pathplanner-coordinate-validation.test.ts` |
 | [#450](https://github.com/LYT259/PathBlender/issues/450) | `.auto` version 为 `2026.0`、缺失或 null | 降级解析并显式发出版本警告 | `format-compat-pathplanner.test.ts` |
 | [#451](https://github.com/LYT259/PathBlender/issues/451) | 官方 Pickup 的 `eventMarkers[0].command` | 保留外层 marker 与嵌套命名命令 `marker1`（同刻触发），附未知耗时警告并标 unresolved | `format-compat-pathplanner.test.ts`、`pathplanner-commands.test.ts` |
-| [#458](https://github.com/LYT259/PathBlender/issues/458) | 完整 settings 仅改 `bumperOffsetX=0.1`、`bumperOffsetY=-0.05` | 偏移进入统一碰撞几何（单队镜像同步取反 `offsetY`，见 #473）；非法偏移明确拒绝 | `robot-profile-bumper-offset.test.ts`、`mirror-geometry.test.ts` |
+| [#458](https://github.com/LYT259/PathBlender/issues/458) | 完整 settings 仅改 `bumperOffsetX=0.1`、`bumperOffsetY=-0.05` | 偏移进入统一碰撞几何（单队镜像同步取反 `offsetY`，见 #473）；非法/非有限/超半宽偏移记入 `rejectedGeometryFields`、该轴回退 `0` 并警告 | `robot-profile-bumper-offset.test.ts`、`mirror-geometry.test.ts` |
 
 ## 7. 用户文案事实口径
 
@@ -147,4 +147,4 @@ npm run typecheck
 npm test
 ```
 
-初核（2026-12-27）基线为 Core 533 通过 / 6 缺样本跳过，Web 1,773 通过。2026-12-31 `0.1.10-beta.30` 候选全量实测：Core 构建退出 0；全仓类型检查退出 0；全量 `npm test` 退出 0，Core 59 个文件、1,420 通过、6 个既有缺样本跳过，Web 168 个文件、1,930 通过（跳过项不计入通过能力证据）。
+初核（2026-12-27）基线为 Core 533 通过 / 6 缺样本跳过，Web 1,773 通过。2026-12-31 `0.1.10-beta.30` 最终候选全量实测：Core 构建退出 0；全仓类型检查退出 0；全量 `npm test` 退出 0，Core 59 个文件、1,420 通过、6 个既有缺样本跳过，Web 168 个文件、1,931 通过（含 `#491` 新增回归用例；跳过项不计入通过能力证据）。
