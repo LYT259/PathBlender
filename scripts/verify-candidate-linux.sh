@@ -74,7 +74,9 @@ smoke deb /usr/bin/pathblender-desktop
 set -- "$B"/appimage/*.AppImage
 test "$#" -eq 1
 APPIMG_OFFSET="$("$1" --appimage-offset)"
-APPIMG_WAYLAND="$(unsquashfs -o "$APPIMG_OFFSET" -l "$1" | grep -E '/libwayland-.*\.so' || true)"
+APPIMG_LIST="$(unsquashfs -o "$APPIMG_OFFSET" -l "$1")"
+test -n "$APPIMG_LIST"
+APPIMG_WAYLAND="$(printf '%s\n' "$APPIMG_LIST" | grep -E '/libwayland-.*\.so' || true)"
 if [ -n "$APPIMG_WAYLAND" ]; then
   echo "FAIL[appimage]: bundled libwayland-*.so* detected inside $1 (#503)" >&2
   echo "$APPIMG_WAYLAND" >&2

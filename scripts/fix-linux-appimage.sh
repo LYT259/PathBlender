@@ -20,15 +20,15 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
+if [ ! -f "$1" ]; then
+  echo "AppImage not found: $1" >&2
+  exit 1
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 APPIMG_DIR="$(cd "$(dirname "$1")" && pwd -P)"
 APPIMG="$APPIMG_DIR/$(basename "$1")"
-
-if [ ! -f "$APPIMG" ]; then
-  echo "AppImage not found: $APPIMG" >&2
-  exit 1
-fi
 chmod +x "$APPIMG"
 
 command -v mksquashfs >/dev/null 2>&1 || { echo "mksquashfs not found (install squashfs-tools)" >&2; exit 1; }
@@ -41,7 +41,14 @@ if ! [[ "$OFFSET" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+TMP_APPIMG=""
+cleanup() {
+  rm -rf "$WORK"
+  if [ -n "$TMP_APPIMG" ]; then
+    rm -f "$TMP_APPIMG"
+  fi
+}
+trap cleanup EXIT
 
 head -c "$OFFSET" "$APPIMG" > "$WORK/runtime.bin"
 (cd "$WORK" && "$APPIMG" --appimage-extract >/dev/null)
@@ -74,17 +81,23 @@ if [ -f "$SIG" ]; then
 fi
 
 mksquashfs "$WORK/squashfs-root" "$WORK/payload.sqfs" -root-owned -noappend -comp zstd -b 131072 -quiet
-TMP_APPIMG="$WORK/$(basename "$APPIMG").repacked"
+TMP_APPIMG="$(mktemp "$APPIMG_DIR/.fix-appimage.XXXXXX")"
 cat "$WORK/runtime.bin" "$WORK/payload.sqfs" > "$TMP_APPIMG"
 chmod +x "$TMP_APPIMG"
 mv "$TMP_APPIMG" "$APPIMG"
+TMP_APPIMG=""
 
 NEW_OFFSET="$("$APPIMG" --appimage-offset)"
 if [ "$NEW_OFFSET" != "$OFFSET" ]; then
   echo "Repacked AppImage offset drifted ($NEW_OFFSET != $OFFSET)" >&2
   exit 1
 fi
-LEFTOVER="$(unsquashfs -o "$NEW_OFFSET" -l "$APPIMG" | grep -E '/libwayland-.*\.so' || true)"
+SQFS_LIST="$(unsquashfs -o "$NEW_OFFSET" -l "$APPIMG")"
+if [ -z "$SQFS_LIST" ]; then
+  echo "Repacked AppImage SquashFS listing is empty: $APPIMG" >&2
+  exit 1
+fi
+LEFTOVER="$(printf '%s\n' "$SQFS_LIST" | grep -E '/libwayland-.*\.so' || true)"
 if [ -n "$LEFTOVER" ]; then
   echo "Bundled libwayland libraries still present after repack:" >&2
   echo "$LEFTOVER" >&2

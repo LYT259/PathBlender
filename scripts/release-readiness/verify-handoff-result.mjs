@@ -823,9 +823,10 @@ export function diffImport(manifest, file) {
     if (er.sequence === null && Array.isArray(actualFacts.sequence) && actualFacts.sequence.length === 1) {
       const [seg] = actualFacts.sequence;
       const activeRelPath = routeRelPathById(actualRobot, actualRobot.routeId);
+      const segRelPath = routeRelPathById(actualRobot, actualRobot.sequence?.segments?.[0]?.routeId);
       if (
         activeRelPath !== null
-        && seg.routeRelPath === activeRelPath
+        && segRelPath === activeRelPath
         && seg.playS === null
         && sameValue(seg.waitBeforeS, er.startDelayS, 1e-9)
       ) {

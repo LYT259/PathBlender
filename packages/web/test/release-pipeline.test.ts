@@ -1778,6 +1778,24 @@ exit 1
         });
         expect(out2).toContain('No bundled libwayland-*.so* found');
         expect(readFileSync(sigPath, 'utf-8')).toBe(newSig);
+
+        // 4. Fail-closed verification: a failing unsquashfs after repack must NOT silently pass.
+        writeFileSync(appImgPath, headerStub + initialPayload);
+        chmodSync(appImgPath, 0o755);
+        writeFileSync(fakeUnsquashfs, '#!/usr/bin/env bash\nexit 1\n');
+        chmodSync(fakeUnsquashfs, 0o755);
+        let failedOnBrokenUnsquashfs = false;
+        try {
+          execFileSync('bash', [scriptPath, appImgPath], {
+            cwd: work,
+            env: { ...baseEnv, TAURI_SIGNING_PRIVATE_KEY: 'stub-key', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' },
+            encoding: 'utf-8',
+            stdio: 'pipe',
+          });
+        } catch {
+          failedOnBrokenUnsquashfs = true;
+        }
+        expect(failedOnBrokenUnsquashfs).toBe(true);
       } finally {
         rmSync(work, { recursive: true, force: true });
       }
