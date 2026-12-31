@@ -695,14 +695,15 @@ describe('shipped-artifact verification gates', () => {
     expect(deploy).toContain('path: packages/web/dist');
     expect(deploy).toContain('actions/download-artifact@v4');
     expect(deploy).toContain('wrangler@4.147.0 pages deploy viewer-dist');
-    expect(deploy).toContain('--project-name=pathblender');
+    expect(deploy).toContain('CLOUDFLARE_ACCOUNT_ID: 4e0ccd3aa96796ce80153e6741f1bb8b');
+    expect(deploy).toContain('--project-name=pathblender-web');
     expect(deploy).toContain('--branch=stable');
     expect(deploy).toContain('secrets.CLOUDFLARE_API_TOKEN');
     expect(deploy).toContain("if: env.CF_TOKEN_SET == 'true'");
     expect(deploy).not.toMatch(/if:[^\n]*secrets\./);
     expect(deploy).not.toContain('\\\"');
     expect(deploy).toContain('https://lyt259.github.io/PathBlender/sw.js');
-    expect(deploy).toContain('https://pathblender.pages.dev/sw.js');
+    expect(deploy).toContain('https://pathblender-web.pages.dev/sw.js');
     // Verification binds to THIS build's full cache identifier (version +
     // build timestamp) and refuses to go green when any deployment failed
     // (acceptance 2026-11-06: a version-only compare passed while Pages was

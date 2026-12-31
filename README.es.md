@@ -71,7 +71,7 @@ Temporización: las rutas `.path` / `.auto` se generan localmente y cada robot m
 - **Windows** (x86_64) — descarga el instalador NSIS `*_x64-setup.exe` (en línea) o `*_x64-offline-setup.exe` (sin conexión, con WebView2 integrado; solo en versiones Beta) desde la página de releases y ejecútalo.
 - **Linux** (x86_64) — descarga el paquete DEB, AppImage o RPM desde la página de releases (la guía de usuario incluye ejemplos de instalación por terminal). Las actualizaciones integradas usan el AppImage; los usuarios de DEB/RPM actualizarán instalando el paquete nuevo sobre el anterior.
 - Actualizaciones: menú **PathBlender → Buscar actualizaciones…** (en betas: activa antes el canal beta en **Preferencias → Actualizaciones**). Los demás archivos de la página de releases (`.tar.gz`, `.sig`, `.json`) son internos del actualizador — no los necesitas.
-- **Aplicación web** (ejecuta el código Beta: las mismas importaciones que la aplicación — archivos y carpetas enteras — más reproducción, comprobación y comparación plan vs registro; puede abrir sesiones guardadas pero no guardar ni exportar nada) — sitio oficial en [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), con [pathblender.pages.dev](https://pathblender.pages.dev) como espejo de respaldo.
+- **Aplicación web** (ejecuta el código Beta: las mismas importaciones que la aplicación — archivos y carpetas enteras — más reproducción, comprobación y comparación plan vs registro; puede abrir sesiones guardadas pero no guardar ni exportar nada) — sitio oficial en [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), con [pathblender-web.pages.dev](https://pathblender-web.pages.dev) como espejo de respaldo.
 
 ## Privacidad
 

@@ -71,7 +71,7 @@ Zamanlama: `.path` / `.auto` yolları yerel olarak üretilir ve her robot zaman�
 - **Windows** (x86_64) — sürüm sayfasından NSIS kurulum dosyasını `*_x64-setup.exe` (çevrimiçi) veya `*_x64-offline-setup.exe` (çevrimdışı, WebView2 gömülü; yalnızca Beta sürümlerde) indirin ve çalıştırın.
 - **Linux** (x86_64) — sürüm sayfasından DEB, AppImage veya RPM paketini indirin (terminalle kurulum örnekleri kullanıcı kılavuzunda). Uygulama içi güncellemeler AppImage'ı kullanacak; DEB/RPM kullanıcıları yeni paketi eskisinin üzerine kurarak güncelleyecek.
 - Güncellemeler: menü **PathBlender → Güncellemeleri Denetle…** (beta sürümlerde önce **Tercihler → Güncellemeler**'den beta kanalını açın). Sürüm sayfasındaki diğer dosyalar (`.tar.gz`, `.sig`, `.json`) güncelleyiciye aittir — onlara ihtiyacınız yok.
-- **Web uygulaması** (Beta kodunu çalıştırır: uygulama ile aynı içe aktarmalar — dosyalar ve bütün klasörler — artı oynatma, denetim ve plan/günlük karşılaştırması; kayıtlı oturumları açabilir ama hiçbir şey kaydedemez veya dışa aktaramaz) — resmî site [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/); [pathblender.pages.dev](https://pathblender.pages.dev) yedek ayna site olarak hizmet verir.
+- **Web uygulaması** (Beta kodunu çalıştırır: uygulama ile aynı içe aktarmalar — dosyalar ve bütün klasörler — artı oynatma, denetim ve plan/günlük karşılaştırması; kayıtlı oturumları açabilir ama hiçbir şey kaydedemez veya dışa aktaramaz) — resmî site [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/); [pathblender-web.pages.dev](https://pathblender-web.pages.dev) yedek ayna site olarak hizmet verir.
 
 ## Gizlilik
 

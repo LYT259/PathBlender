@@ -71,7 +71,7 @@ Temporização: as rotas `.path` / `.auto` são geradas localmente e cada robô 
 - **Windows** (x86_64) — baixe o instalador NSIS `*_x64-setup.exe` (online) ou `*_x64-offline-setup.exe` (offline, com WebView2 integrado; apenas em versões Beta) da página de releases e execute-o.
 - **Linux** (x86_64) — baixe o pacote DEB, AppImage ou RPM da página de releases (o guia do usuário traz exemplos de instalação pelo terminal). As atualizações dentro do app usarão o AppImage; usuários de DEB/RPM atualizarão instalando o pacote novo por cima do antigo.
 - Atualizações: menu **PathBlender → Buscar atualizações…** (em betas: antes ative o canal beta em **Preferências → Atualizações**). Os demais arquivos da página de releases (`.tar.gz`, `.sig`, `.json`) são internos do atualizador — você não precisa deles.
-- **Web app** (roda o código Beta: as mesmas importações do aplicativo — arquivos e pastas inteiras — mais reprodução, verificação e comparação rota planejada vs registro; pode abrir sessões salvas, mas não salvar nem exportar nada) — site oficial em [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), com [pathblender.pages.dev](https://pathblender.pages.dev) como espelho de backup.
+- **Web app** (roda o código Beta: as mesmas importações do aplicativo — arquivos e pastas inteiras — mais reprodução, verificação e comparação rota planejada vs registro; pode abrir sessões salvas, mas não salvar nem exportar nada) — site oficial em [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), com [pathblender-web.pages.dev](https://pathblender-web.pages.dev) como espelho de backup.
 
 ## Privacidade
 

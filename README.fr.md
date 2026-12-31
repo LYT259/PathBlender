@@ -71,7 +71,7 @@ Temporisation : les parcours `.path` / `.auto` sont générés localement et ch
 - **Windows** (x86_64) — téléchargez l’installateur NSIS `*_x64-setup.exe` (en ligne) ou `*_x64-offline-setup.exe` (hors ligne, WebView2 intégré ; versions bêta uniquement) depuis la page des releases et exécutez-le.
 - **Linux** (x86_64) — téléchargez le paquet DEB, AppImage ou RPM depuis la page des releases (le guide utilisateur contient des exemples d’installation en terminal). Les mises à jour intégrées passeront par l’AppImage ; les utilisateurs de DEB/RPM mettront à jour en installant le nouveau paquet par-dessus l’ancien.
 - Mises à jour : menu **PathBlender → Rechercher des mises à jour…** (en bêta : activez d’abord le canal bêta dans **Préférences → Mises à jour**). Les autres fichiers de la page (`.tar.gz`, `.sig`, `.json`) relèvent du moteur de mise à jour — vous n’en avez pas besoin.
-- **Application web** (exécute le code bêta : les mêmes imports que l’application — fichiers et dossiers entiers — plus lecture, contrôle et comparaison plan/journal ; elle peut ouvrir des sessions enregistrées mais ne rien enregistrer ni exporter) — site officiel sur [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), avec [pathblender.pages.dev](https://pathblender.pages.dev) en miroir de secours.
+- **Application web** (exécute le code bêta : les mêmes imports que l’application — fichiers et dossiers entiers — plus lecture, contrôle et comparaison plan/journal ; elle peut ouvrir des sessions enregistrées mais ne rien enregistrer ni exporter) — site officiel sur [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/), avec [pathblender-web.pages.dev](https://pathblender-web.pages.dev) en miroir de secours.
 
 ## Confidentialité
 
