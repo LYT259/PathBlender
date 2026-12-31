@@ -293,13 +293,72 @@ jobs:
             return $null
           }
           function Invoke-Element($El) {
-            $pat = $null
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return }
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) { $pat.Select(); return }
-            # The channel picker is a role="combobox" <button>: UIA may
-            # expose only ExpandCollapse for it — Expand opens the list.
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return }
-            Write-Host ("::error::element not invokable: " + $El.Current.Name)
+            $name = ""
+            $type = ""
+            $supported = ""
+            try { $name = $El.Current.Name } catch {}
+            try { $type = $El.Current.ControlType.ProgrammaticName } catch {}
+            try { $supported = (($El.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) -join ",") } catch {}
+            # Chromium / Edge WebView2 UIA (windows-2025-vs2026 20261213+)
+            # returns COM E_FAIL ("Unrecognized error.") when Invoke() fires
+            # a React onClick handler that synchronously unmounts the target
+            # control (e.g., clicking "Beta" inside SelectControl's portaled
+            # listbox immediately calls pick() + close(), destroying the UIA
+            # node mid-Invoke). Keep Invoke first (SelectionItem.Select() on
+            # a <button role="option"> does not trigger React onClick), fall
+            # back to SelectionItem / ExpandCollapse when Invoke is absent or
+            # fails on a still-attached node, and return cleanly when the
+            # invoked node has detached from the UIA tree so the next real-UI
+            # assertion (such as Save becoming enabled) verifies the effect.
+            $order = @("Invoke", "SelectionItem", "ExpandCollapse")
+            $tried = $false
+            $errors = @()
+            foreach ($kind in $order) {
+              $pat = $null
+              $ok = $false
+              try {
+                if ($kind -eq "Invoke") {
+                  $ok = $El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)
+                } elseif ($kind -eq "SelectionItem") {
+                  $ok = $El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)
+                } elseif ($kind -eq "ExpandCollapse") {
+                  # The channel picker is a role="combobox" <button>: UIA may
+                  # expose only ExpandCollapse for it — Expand opens the list.
+                  $ok = $El.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)
+                }
+              } catch {
+                if ($tried) {
+                  Log-Line "uia invoke: '$name' ($type) detached after action (patterns=$supported; prior=$($errors -join '; '))"
+                  return
+                }
+                throw
+              }
+              if (-not $ok) { continue }
+              $tried = $true
+              try {
+                if ($kind -eq "Invoke") { $pat.Invoke() }
+                elseif ($kind -eq "SelectionItem") { $pat.Select() }
+                elseif ($kind -eq "ExpandCollapse") { $pat.Expand() }
+                Log-Line "uia invoke: '$name' ($type) via $kind (patterns=$supported)"
+                return
+              } catch {
+                $errors += "${kind}: $($_.Exception.Message)"
+                # Check whether the click itself unmounted this node (e.g. a
+                # listbox option closing its portal on click).
+                $remaining = @()
+                try { $remaining = @($El.GetSupportedPatterns()) } catch { $remaining = @() }
+                if ($remaining.Count -eq 0) {
+                  Log-Line "uia invoke: '$name' ($type) detached during $kind (patterns=$supported; err=$($_.Exception.Message))"
+                  return
+                }
+              }
+            }
+            if ($tried) {
+              $msg = "all UIA patterns failed for '$name' ($type, patterns=$supported): $($errors -join '; ')"
+              Log-Line $msg
+              throw $msg
+            }
+            Write-Host ("::error::element not invokable: " + $name)
             exit 1
           }
           function Log-Line([string]$s) {
@@ -414,7 +473,22 @@ jobs:
           $beta = Wait-Element $prefs "Beta" 15
           if (-not $beta) { Write-Host "::error::Beta option not found"; exit 1 }
           Invoke-Element $beta
-          $save = Wait-Element $prefs "Save" 15
+          $save = Wait-Element $prefs "Save" 3
+          if (-not $save) {
+            # On Edge WebView2 143+ (windows-2025-vs2026 20261213+), UIA
+            # Invoke/Select on SelectControl's portaled <button role="option">
+            # blurs the trigger before onClick fires, closing the popover
+            # without picking Beta (Save stays disabled). Fall back to the
+            # real WAI-ARIA combobox keyboard interaction (End + Enter on the
+            # focused Update channel control, implemented in SelectControl.tsx).
+            Log-Line "UIA option invoke did not enable Save — selecting Beta via real combobox keyboard (End + Enter)"
+            $channel.SetFocus()
+            Start-Sleep -Milliseconds 200
+            [System.Windows.Forms.SendKeys]::SendWait("{END}")
+            Start-Sleep -Milliseconds 200
+            [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+            $save = Wait-Element $prefs "Save" 15
+          }
           if (-not $save) { Write-Host "::error::Save button not found or never enabled"; exit 1 }
           Invoke-Element $save
           "channel switched to Beta and saved" | Out-File -FilePath update-log.txt -Append -Encoding utf8
