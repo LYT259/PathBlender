@@ -10,6 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The updates section is never visited, but the panel imports the module —
 // keep its Tauri updater chain out of jsdom.
 vi.mock('../src/update-check', () => ({
+  RELEASES_URL: 'https://github.com/LYT259/pathblender/releases',
+  formatPackageLabel: (format: 'deb' | 'rpm' | null) =>
+    format === 'deb' ? 'DEB' : format === 'rpm' ? 'RPM' : 'DEB / RPM',
+  getUpdateSupport: vi.fn(() => Promise.resolve({
+    supported: true,
+    packageFormat: null,
+    releasesUrl: 'https://github.com/LYT259/pathblender/releases',
+  })),
   runUpdateCheck: vi.fn(),
   checkForUpdate: vi.fn(),
   installPendingUpdate: vi.fn(),

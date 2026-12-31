@@ -83,6 +83,8 @@ export interface MenuContext {
   /** Website-only build: no BLE share/save/export (viewer.ts); read-only open-session stays (#440). */
   viewerOnly: boolean;
   isDesktop: boolean;
+  /** Whether in-app self-updates work on this installation (false on Linux DEB/RPM; defaults to true). */
+  inAppUpdatesSupported?: boolean;
   /** The built-in example session is on the field (enables the tour entry). */
   hasExample: boolean;
 }
@@ -238,7 +240,12 @@ export function buildMenuSpec(ctx: MenuContext): MenuSection[] {
   ];
   // macOS keeps About in the app menu; other platforms (and the web) get it here.
   helpItems.push(sep(), item('about', t('menu.about'), { macHide: true }));
-  if (ctx.isDesktop) helpItems.push(item('check-update', t('prefs.checkUpdates')));
+  if (ctx.isDesktop) {
+    helpItems.push(item(
+      'check-update',
+      t(ctx.inAppUpdatesSupported === false ? 'prefs.downloadUpdates' : 'prefs.checkUpdates'),
+    ));
+  }
 
   return [
     appMenu,

@@ -2,6 +2,8 @@
 export const en = {
   "canvas.webglUnavailable": "WebGL unavailable",
   'prefs.checkUpdates': "Check for updates",
+  'prefs.downloadUpdates': "Download updates…",
+  'prefs.openReleases': "Open GitHub Releases",
   'prefs.checking': "Checking for updates…",
   'prefs.updateAvailable': "Version {v} is available.",
   'prefs.installUpdate': "Install and relaunch",
@@ -206,7 +208,7 @@ export const en = {
   'import.missingTrajectory':
     'Choreo file has no generated trajectory — generate it in Choreo before exporting',
   'import.empty': 'file contains no trajectory samples',
-  'import.unrecognized': 'unrecognized format ({f}) — supported: Choreo .traj, .ghostauto, PathPlanner .path',
+  'import.unrecognized': 'unrecognized format ({f}) — supported: Choreo .traj, .ghostauto, PathPlanner .path / .auto, .wpilog',
   'import.notSession': 'not a valid PathBlender session file',
   'import.emptyFolder': 'No files came back from the folder picker — drag the folder onto the window instead',
   'import.folderNotExpanded': 'The picker returned the folder itself but none of its files — drag the folder onto the window to read it recursively',
@@ -318,6 +320,7 @@ export const en = {
   'updates.downloading': 'Found v{v}, downloading and relaunching…',
   'updates.failed': 'Update check failed — check your connection and try again',
   'updates.blocked': 'Update paused — the latest session changes are not saved yet. Try again in a moment.',
+  'updates.unsupportedLinuxPackage': 'In-app updates are unavailable for {format} packages — download the matching package from GitHub Releases to update.',
   'actions.saveHint': 'Save all robots and session settings (.pb). Reopen with Import. Export individual paths from the robot inspector.',
   'actions.clearHint': 'Remove all robots from the current session (never touches the imported files)',
   'rail.import': 'Import',

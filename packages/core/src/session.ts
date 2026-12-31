@@ -119,6 +119,18 @@ export function makeSession(traj: Trajectory, colorIndex = 0): SessionTrajectory
 }
 
 /**
+ * The start delay a legacy robot (no composition) replays with. The load
+ * boundary refuses an illegal file value (#476), so this only guards an
+ * abnormal in-memory robot — the same defensive read `resolveSequence`
+ * applies to segment waits: the illegal value never reaches the clock as
+ * NaN, a string or an early start. The object itself is not rewritten.
+ */
+function legacyStartDelayS(st: SessionTrajectory): number {
+  const delay: unknown = st.startDelayS;
+  return typeof delay === 'number' && Number.isFinite(delay) && delay >= 0 ? delay : 0;
+}
+
+/**
  * Robot pose on the global clock: parked at the first state before its
  * start delay, clamped to the last state after the trajectory ends. A
  * composed robot samples through its sequence — parked (zero velocity) at
@@ -130,8 +142,7 @@ export function samplePoseAt(st: SessionTrajectory, globalT: number): Pose2d {
     const s = sampleSequenceState(st, globalT);
     if (s) return { x: s.x, y: s.y, heading: s.heading };
   }
-  const localT = globalT - st.startDelayS;
-  const s = sampleTrajectory(st.trajectory.samples, localT, st.trajectory.gaps);
+  const s = sampleTrajectory(st.trajectory.samples, globalT - legacyStartDelayS(st), st.trajectory.gaps);
   if (!s) return { x: 0, y: 0, heading: 0 };
   return { x: s.x, y: s.y, heading: s.heading };
 }
@@ -146,21 +157,21 @@ export function samplePoseAt(st: SessionTrajectory, globalT: number): Pose2d {
 export function sampleStateAt(st: SessionTrajectory, globalT: number): TrajectorySample | undefined {
   if (st.sequence) {
     return sampleSequenceState(st, globalT)
-      ?? sampleTrajectory(st.trajectory.samples, globalT - st.startDelayS, st.trajectory.gaps);
+      ?? sampleTrajectory(st.trajectory.samples, globalT - legacyStartDelayS(st), st.trajectory.gaps);
   }
-  return sampleTrajectory(st.trajectory.samples, globalT - st.startDelayS, st.trajectory.gaps);
+  return sampleTrajectory(st.trajectory.samples, globalT - legacyStartDelayS(st), st.trajectory.gaps);
 }
 
 export function activeStartT(st: SessionTrajectory): number {
   const resolved = resolveSequence(st);
   if (resolved) return resolved[0]?.startS ?? 0;
-  return st.startDelayS;
+  return legacyStartDelayS(st);
 }
 
 export function activeEndT(st: SessionTrajectory): number {
   const resolved = resolveSequence(st);
   if (resolved) return resolved[resolved.length - 1]?.endS ?? 0;
-  return st.startDelayS + st.trajectory.durationS;
+  return legacyStartDelayS(st) + st.trajectory.durationS;
 }
 
 export function sessionDuration(sts: readonly SessionTrajectory[]): number {
@@ -248,6 +259,12 @@ export interface SessionFileV1 {
     displayName?: string;
     source: Trajectory['source'];
     alliance: Trajectory['alliance'];
+    /**
+     * Seconds after auto start when the robot begins moving. A composed
+     * robot's value mirrors its first wait (re-synced on load); a legacy
+     * robot's value is validated on read — explicitly illegal refuses the
+     * load by name, missing (pre-field files) means no delay.
+     */
     startDelayS: number;
     color: string;
     visible: boolean;
@@ -399,7 +416,7 @@ export function deserializeSession(text: string): {
         aprilTags: v.field.aprilTags,
       })
     : undefined;
-  const robots = v.robots.map((r) => {
+  const robots = v.robots.map((r, index) => {
     const sequence = readSequence(r.sequence);
     const traj: Trajectory = {
       id: r.id ?? crypto.randomUUID(),
@@ -429,7 +446,9 @@ export function deserializeSession(text: string): {
     };
     return {
       trajectory: traj,
-      startDelayS: sequence ? Math.max(0, sequence.segments[0]?.waitBeforeS ?? 0) : r.startDelayS,
+      // A composition owns the start delay (its first wait, re-synced here);
+      // a legacy robot's delay is the file's own value, validated on read.
+      startDelayS: sequence ? Math.max(0, sequence.segments[0]?.waitBeforeS ?? 0) : readStartDelayS(r.startDelayS, index),
       color: typeof r.color === 'string' ? (LEGACY_DEFAULT_COLORS[r.color.toUpperCase()] ?? r.color) : r.color,
       visible: r.visible,
       routeId: r.routeId,
@@ -601,6 +620,40 @@ function readSequence(value: AutoSequence | undefined): AutoSequence | undefined
         : undefined,
     })),
   };
+}
+
+/**
+ * Start delay of a robot without a composition, read straight from the
+ * session file — external input like any other field (red line 3). An
+ * explicitly illegal value (a non-number such as `"abc"`, null, NaN or
+ * ±Infinity, a boolean, an object or an array, or a negative number)
+ * refuses the whole load by name: it used to pass through and reach the
+ * clock as-is, so `"abc"` made the session duration and every pose NaN,
+ * `-1` started the robot early and `null` was kept (#476). Unlike a
+ * segment wait this value is not clamped silently — the file says
+ * something definite and wrong, and the user gets to know which field.
+ * Only a missing key stays compatible: the pre-field file format simply
+ * has no delay, which is "no delay", not damage.
+ */
+function readStartDelayS(value: unknown, index: number): number {
+  if (value === undefined) return 0;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  throw new Error(
+    `invalid start delay: robots[${index}].startDelayS must be a finite number of seconds >= 0, got ${describeRefusedValue(value)}`,
+  );
+}
+
+/** The refused value for an error message: bounded and typed, never a dump. */
+function describeRefusedValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (typeof value === 'number') return `${value} (number)`;
+  if (typeof value === 'string') {
+    const chars = Array.from(value);
+    return `${JSON.stringify(chars.slice(0, 32).join(''))}${chars.length > 32 ? '…' : ''} (string)`;
+  }
+  if (typeof value === 'boolean') return `${value} (boolean)`;
+  if (Array.isArray(value)) return 'an array';
+  return 'an object';
 }
 
 function readRouteOptions(value: SessionRouteOption[] | undefined): SessionRouteOption[] | undefined {

@@ -5,8 +5,11 @@
  * family (zh-Hans / zh-Hant / English for everything else), and the footer
  * links the matching online full guide.
  */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/App';
 import { I18nProvider } from '../src/i18n';
 import { ThemeProvider } from '../src/theme';
 import { WelcomeScreen } from '../src/components/WelcomeScreen';
@@ -114,5 +117,109 @@ describe('guide dialog body follows the script family', () => {
     </I18nProvider>);
     fireEvent.click(screen.getByRole('button', { name: en['help.title'] }));
     expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
+  });
+
+  it('#459 playback topic guides users to Arrange timeline across EN, Hans and Hant without referencing a removed picker beside the robot', () => {
+    const cases = [
+      { code: 'en', forbidden: /picker beside/i, mustContain: ['Arrange timeline', 'Import folder', 'Remove route', 'Start'] },
+      { code: 'zh', forbidden: /机器人旁的选择器/, mustContain: ['编排时间轴', '导入文件夹', '移除路线', '开始'] },
+      { code: 'zh-tw', forbidden: /機器人旁的選擇器/, mustContain: ['編排時間軸', '匯入資料夾', '移除路線', '開始'] },
+      { code: 'zh-hk', forbidden: /機器人旁的選擇器/, mustContain: ['編排時間軸', '匯入資料夾', '移除路線', '開始'] },
+      { code: 'zh-mo', forbidden: /機器人旁的選擇器/, mustContain: ['編排時間軸', '匯入資料夾', '移除路線', '開始'] },
+    ] as const;
+
+    for (const { code, forbidden, mustContain } of cases) {
+      localStorage.setItem('pb.lang', code);
+      mount();
+      const body = document.querySelector('.guide-dialog')?.textContent ?? '';
+      expect(body, code).not.toMatch(forbidden);
+      for (const phrase of mustContain) {
+        expect(body, `${code} missing "${phrase}"`).toContain(phrase);
+      }
+      cleanup();
+    }
+  });
+});
+
+describe('#459 offline guide entries and real composer workflows in App', () => {
+  const SAMPLES = resolve(__dirname, '../../../samples');
+
+  function folderFile(relPath: string, sampleRel: string): File {
+    const f = new File([readFileSync(resolve(SAMPLES, sampleRel), 'utf8')], relPath.split('/').pop()!, { type: 'application/json' });
+    Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+    return f;
+  }
+
+  it('opens Quick guide offline from welcome screen, toolbar help button, and Help menu without network fetches', async () => {
+    localStorage.setItem('pb.lang', 'en');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+    try {
+      render(<App />);
+
+      // 1. Welcome screen Quick guide button
+      fireEvent.click(screen.getByText(en['menu.userGuide'], { selector: '.start-guide-link' }));
+      expect(document.querySelector('.guide-dialog')).toBeTruthy();
+      expect(document.querySelector('.guide-dialog')?.textContent).toContain('Arrange timeline');
+      fireEvent.keyDown(document.querySelector('.guide-dialog')!, { key: 'Escape' });
+      await waitFor(() => expect(document.querySelector('.guide-dialog')).toBeNull());
+
+      // 2. Topbar ? icon button
+      fireEvent.click(document.querySelector<HTMLButtonElement>(`header button[aria-label="${en['menu.userGuide']}"]`)!);
+      expect(document.querySelector('.guide-dialog')).toBeTruthy();
+      fireEvent.keyDown(document.querySelector('.guide-dialog')!, { key: 'Escape' });
+      await waitFor(() => expect(document.querySelector('.guide-dialog')).toBeNull());
+
+      // 3. Help ▸ Quick guide menu item
+      fireEvent.click(screen.getByText('Help', { selector: '.menu-top' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: en['menu.userGuide'] }));
+      expect(document.querySelector('.guide-dialog')).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('matches actual UI for single-route Start editing without a route picker beside the robot card', async () => {
+    localStorage.setItem('pb.lang', 'en');
+    render(<App />);
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]:not([webkitdirectory])')!;
+    const single = new File([readFileSync(resolve(SAMPLES, 'ghostauto/straight_run.ghostauto'), 'utf8')], 'straight_run.ghostauto', { type: 'application/json' });
+    Object.defineProperty(fileInput, 'files', { value: [single], configurable: true });
+    fireEvent.change(fileInput);
+    await waitFor(() => expect(screen.getByText(/Robots \(1\)/)).toBeInTheDocument());
+    expect(document.querySelector('.robot-library-row select')).toBeNull();
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.robot-arrange-button')!);
+    await waitFor(() => expect(document.querySelector('.sequence-composer')).toBeTruthy());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.sequence-clip')!);
+    const startInput = screen.getByLabelText('Start') as HTMLInputElement;
+    fireEvent.change(startInput, { target: { value: '2' } });
+    fireEvent.blur(startInput);
+    await waitFor(() => expect(document.querySelector('.sequence-clip')?.getAttribute('aria-label')).toContain('2.00'));
+  });
+
+  it('matches actual UI for folder-library route switching via Remove route + library click', async () => {
+    localStorage.setItem('pb.lang', 'en');
+    render(<App />);
+    const folderInput = document.querySelector<HTMLInputElement>('input[webkitdirectory]')!;
+    Object.defineProperty(folderInput, 'files', {
+      value: [
+        folderFile('team0001/plan_a.ghostauto', 'ghostauto/straight_run.ghostauto'),
+        folderFile('team0001/plan_b.path', 'pathplanner/reference/Pickup.path'),
+      ],
+      configurable: true,
+    });
+    fireEvent.change(folderInput);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import', exact: true }));
+    await waitFor(() => expect(screen.getByText(/Robots \(1\)/)).toBeInTheDocument());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.robot-arrange-button')!);
+    await waitFor(() => expect(document.querySelectorAll('.sequence-route-source')).toHaveLength(2));
+    const initialClip = document.querySelector('.sequence-clip')?.textContent ?? '';
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.sequence-clip')!);
+    fireEvent.click(screen.getByRole('button', { name: /Remove route/i }));
+    const targetName = initialClip.includes('plan_a') ? 'plan_b' : 'plan_a';
+    const altButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.sequence-route-source'))
+      .find((b) => b.textContent?.includes(targetName))!;
+    fireEvent.click(altButton);
+    await waitFor(() => expect(document.querySelector('.sequence-clip')?.textContent).toContain(targetName));
   });
 });

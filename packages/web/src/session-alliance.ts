@@ -27,6 +27,28 @@ export function robotsForAlliance(robots: SessionTrajectory[], alliance: Allianc
   });
 }
 
+/**
+ * Derive the session-persistence frame from blue-side source robots.
+ *
+ * Session files encode the active alliance via each robot's `alliance` field
+ * and world samples (so `restoreSessionAlliance` can recover `alliance` and
+ * flip samples back to the blue source frame). By contrast, per-team `mirrored`
+ * is a slot flag applied in the display/analysis derivation — baking the
+ * reflection into persisted samples while also writing `mirrored: true` caused
+ * restore to apply the involution a second time (#455).
+ *
+ * Manual saves, autosaves and solution-package `.pb` entries all serialize
+ * this array so mirroring is applied exactly once after restore, while live
+ * rendering, checks and package previews keep consuming `robotsForAlliance`.
+ */
+export function robotsForSession(
+  robots: SessionTrajectory[],
+  alliance: Alliance,
+  field: FieldPackage,
+): SessionTrajectory[] {
+  return robotsForAlliance(robots, alliance, field, { ignoreMirror: true });
+}
+
 function viewTrajectory(trajectory: Trajectory, alliance: Alliance, field: FieldPackage, mirrored: boolean): Trajectory {
   const flipped = applyAllianceChange(trajectory, alliance, field);
   return mirrored ? mirrorAcrossLongAxis(flipped, field) : flipped;
@@ -57,6 +79,12 @@ function flipRouteOptions(
  * The per-team mirror stays a slot flag: the blue source keeps the original
  * samples because the display derivation applies the flag again — baking
  * the reflection in here would reflect twice (2026-10-05).
+ *
+ * Legacy compatibility note (#455): v1 session files have no separate field
+ * distinguishing pre-fix files that wrote already-mirrored samples alongside
+ * `mirrored: true` from valid source-frame files with `mirrored: true`. Never
+ * guess-flip samples or silently drop `mirrored` here; keep the contract pure
+ * so valid files always round-trip cleanly and legacy ambiguity is explicit.
  */
 export function restoreSessionAlliance(session: { robots: SessionTrajectory[]; fieldId: string; field?: FieldPackage }) {
   const alliance: Alliance = session.robots[0]?.trajectory.alliance === 'red' ? 'red' : 'blue';

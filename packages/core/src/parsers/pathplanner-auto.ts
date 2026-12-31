@@ -34,6 +34,61 @@ import { parsePathJson } from '../pathplanner/path-model';
 import type { ParsedPath } from '../pathplanner/path-model';
 import { asArray, asRecord, parseJson, str } from './json';
 import { ParseError } from './parse-error';
+import type { ParseErrorKind } from './parse-error';
+
+export type PathPlannerReferenceReason =
+  | 'missing-path'
+  | 'path-parse-failed'
+  | 'invalid-path-reference';
+
+/**
+ * Actionable .auto reference failure. Extends ParseError (kind stays
+ * 'unrecognized-format' for existing callers) and carries stable own fields
+ * so UI code can localize without parsing message text (#448, #452).
+ * `pathName` is the exact stem from the .auto JSON; `pathFileName` is the
+ * companion `<stem>.path` to import alongside; `detail` is the message body
+ * without the `kind: fileName: ` prefix.
+ */
+export class PathPlannerReferenceError extends ParseError {
+  readonly code = 'pathplanner-reference';
+  readonly reason: PathPlannerReferenceReason;
+  readonly pathName: string;
+  readonly pathFileName: string;
+  readonly detail: string;
+  readonly causeKind?: ParseErrorKind;
+
+  constructor(
+    reason: PathPlannerReferenceReason,
+    fileName: string,
+    detail: string,
+    pathName: string,
+    causeKind?: ParseErrorKind,
+  ) {
+    super('unrecognized-format', fileName, detail);
+    this.reason = reason;
+    this.pathName = pathName;
+    this.pathFileName = pathName ? `${pathName}.path` : '';
+    this.detail = detail;
+    if (causeKind !== undefined) this.causeKind = causeKind;
+  }
+}
+
+export function isPathPlannerReferenceError(value: unknown): value is PathPlannerReferenceError {
+  return (
+    value instanceof ParseError &&
+    (value as { code?: unknown }).code === 'pathplanner-reference'
+  );
+}
+
+/** Bounded, control-char-free label for message text; lookup keys are never altered. */
+function displayName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+/g, ' ')
+    .trim();
+  if (!cleaned) return '<empty>';
+  const chars = Array.from(cleaned);
+  return chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : cleaned;
+}
 
 export type AutoSegment =
   | { kind: 'path'; pathName: string }
@@ -62,6 +117,8 @@ export interface AutoTiming {
   /** Sum of authored waits, including waits that a real race/deadline may interrupt. */
   declaredWaitS: number;
   unknownNamedCommands: string[];
+  /** Named commands nested inside referenced paths' eventMarkers commands (segment order; unknown duration, not in unknownNamedCommands). */
+  unknownEventCommands?: string[];
   approximatedGroups: AutoCommandGroupFinding[];
   unsupportedCommandTypes: string[];
   /** Names survive profile regeneration even when its legacy warning is generic. */
@@ -75,8 +132,10 @@ export interface AutoTiming {
 /** Parsed .auto structure: segments, resolved paths, command-tree findings. */
 export interface ParsedAuto {
   name: string;
+  /** Declared .auto format version string ('' when missing or non-string). */
+  version?: string;
   segments: AutoSegment[];
-  /** Parsed .path source per referenced pathName (team-scoped at import). */
+  /** Parsed .path source per referenced pathName (own-key map, team-scoped at import). */
   paths: Record<string, ParsedPath>;
   /** Non-fatal command-tree findings (parallel/race/group/deadline/unknown). */
   commandWarnings: string[];
@@ -95,9 +154,55 @@ interface ParseCtx {
 
 const DEPTH_LIMIT_WARNING =
   'command nesting exceeds the 12-level limit — deeper commands are omitted from the preview and their duration is not represented';
+const NAMED_COMMAND_UNKNOWN_WARNING =
+  'named commands run in unknown time — not counted in the timeline';
 
 function invalidWaitWarning(detail: string): string {
   return `wait command has invalid or non-numeric waitTime (${detail}) — previewed as 0 s, not a known zero-second duration`;
+}
+
+/**
+ * Version policy for .auto (#450), grounded in upstream PathPlanner v2025.2.7
+ * (MIT): PathPlannerAuto.java L96-100 and python auto.py L184-191 read
+ * version, split on '.', and throw FileVersionException / RuntimeError
+ * unless the major part is '2025' (expected "2025.X"); a missing or null
+ * version fails loading (Java `json.get("version").toString()` NPE).
+ * PathBlender's pinned official fixture format is '2025.0'. We therefore:
+ * - accept '2025.0' without a version warning;
+ * - best-effort parse any other readable 2025 command tree (2025.x minors,
+ *   older 2024.x trees, unknown/future strings, missing or non-string
+ *   versions) ONLY with an explicit 'format version' warning in
+ *   commandWarnings and isFullyResolved=false — never silently equating an
+ *   unverified version with verified scheduling;
+ * - still reject malformed structures (missing/non-object command tree,
+ *   invalid pathName, negative/non-finite waitTime) with ParseError, and
+ *   flag malformed command entries/data as unresolved instead of silently
+ *   dropping them.
+ */
+function autoVersionWarning(rawVersion: unknown): string | undefined {
+  if (rawVersion === '2025.0') return undefined;
+  if (typeof rawVersion === 'string') {
+    if (rawVersion === '') {
+      return 'format version is missing or empty (expected "2025.0") — command tree parsed best-effort with 2025.0 semantics; scheduling compatibility is not guaranteed and timing is not fully resolved';
+    }
+    const v = displayName(rawVersion);
+    if (/^2025(?:\.\d+)*$/.test(rawVersion)) {
+      return `format version "${v}" is not the verified "2025.0" (upstream PathPlanner v2025.2.7 accepts 2025.X .auto files) — parsed best-effort with 2025.0 command semantics; timing is not fully resolved`;
+    }
+    const major = rawVersion.split('.')[0] ?? '';
+    if (/^\d+$/.test(major) && Number(major) < 2025) {
+      return `format version "${v}" predates the verified "2025.0" (upstream PathPlanner v2025.2.7 rejects non-2025 majors with FileVersionException) — readable command tree parsed best-effort with 2025.0 semantics; timing is not fully resolved`;
+    }
+    return `format version "${v}" is unknown or unsupported (verified "2025.0"; upstream PathPlanner v2025.2.7 accepts 2025.X only) — parsed best-effort with 2025.0 command semantics; future or unknown scheduling behavior is not guaranteed and timing is not fully resolved`;
+  }
+  const found =
+    rawVersion === undefined ? 'missing'
+      : rawVersion === null ? 'null'
+      : Array.isArray(rawVersion) ? 'an array'
+      : typeof rawVersion === 'number'
+        ? `a number (${Number.isFinite(rawVersion) ? rawVersion : 'non-finite'})`
+        : typeof rawVersion === 'object' ? 'an object' : `a ${typeof rawVersion}`;
+  return `format version is ${found}, not a "2025.0" string (upstream PathPlanner v2025.2.7 requires version "2025.X" and fails to load missing/null version) — parsed best-effort with 2025.0 command semantics; compatibility is not guaranteed and timing is not fully resolved`;
 }
 
 interface CommandStats {
@@ -116,13 +221,26 @@ function flattenCommand(
     return { pathCount: 0, hasUnknownDuration: true };
   }
   const rec = asRecord(node);
-  if (!rec) return { pathCount: 0, hasUnknownDuration: false };
+  if (!rec) {
+    if (!ctx.warnings.some((w) => w.startsWith('malformed command entry'))) {
+      ctx.warnings.push(
+        'malformed command entry (expected an object with "type" and "data") ignored; duration is not represented',
+      );
+    }
+    return { pathCount: 0, hasUnknownDuration: true };
+  }
   const type = str(rec.type, '');
+  const dataInvalid = rec.data !== undefined && asRecord(rec.data) === undefined;
   const data = asRecord(rec.data) ?? {};
+  if (dataInvalid && !ctx.warnings.some((w) => w.startsWith('malformed command data'))) {
+    ctx.warnings.push(
+      `malformed command data${type ? ` for type "${displayName(type)}"` : ''} (expected an object) — treated as empty data and marked unresolved`,
+    );
+  }
 
   switch (type) {
     case 'sequential': {
-      let stats: CommandStats = { pathCount: 0, hasUnknownDuration: false };
+      let stats: CommandStats = { pathCount: 0, hasUnknownDuration: dataInvalid };
       for (const child of asArray(data.commands) ?? []) {
         const nested = flattenCommand(child, out, ctx, depth + 1);
         stats = {
@@ -133,9 +251,24 @@ function flattenCommand(
       return stats;
     }
     case 'path': {
-      const pathName = str(data.pathName, '');
-      if (pathName) out.push({ kind: 'path', pathName });
-      return { pathCount: pathName ? 1 : 0, hasUnknownDuration: false };
+      const rawPathName = data.pathName;
+      if (typeof rawPathName !== 'string' || rawPathName.length === 0) {
+        const found =
+          rawPathName === undefined ? 'missing'
+            : rawPathName === null ? 'null'
+            : rawPathName === '' ? 'an empty string'
+            : Array.isArray(rawPathName) ? 'an array'
+            : typeof rawPathName === 'object' ? 'an object'
+            : `${typeof rawPathName} (${String(rawPathName)})`;
+        throw new PathPlannerReferenceError(
+          'invalid-path-reference',
+          ctx.fileName,
+          `path command has invalid pathName (${found}) — expected a non-empty string`,
+          '',
+        );
+      }
+      out.push({ kind: 'path', pathName: rawPathName });
+      return { pathCount: 1, hasUnknownDuration: false };
     }
     case 'wait': {
       const raw = data.waitTime;
@@ -161,7 +294,7 @@ function flattenCommand(
       const warning = invalidWaitWarning(detail);
       if (!ctx.warnings.includes(warning)) ctx.warnings.push(warning);
       out.push({ kind: 'wait', seconds: 0 });
-      return { pathCount: 0, hasUnknownDuration: false };
+      return { pathCount: 0, hasUnknownDuration: dataInvalid };
     }
     case 'named': {
       out.push({ kind: 'named', name: str(data.name, '') });
@@ -174,13 +307,13 @@ function flattenCommand(
       const children = asArray(data.commands) ?? [];
       const empty = children.length === 0;
       if (empty && type !== 'race') {
-        return { pathCount: 0, hasUnknownDuration: false };
+        return { pathCount: 0, hasUnknownDuration: dataInvalid };
       }
 
       const finding: AutoCommandGroupFinding = {
         type,
         pathCount: 0,
-        hasUnknownDuration: empty && type === 'race',
+        hasUnknownDuration: dataInvalid || (empty && type === 'race'),
         empty,
       };
       const findingIndex = ctx.groups.length;
@@ -236,7 +369,11 @@ function flattenCommand(
  * paths). Throws ParseErrors for missing command tree, no path/wait segments,
  * unresolved path, referenced-path parse failure, negative/non-finite
  * waitTime, and no motion (pathless routines cannot produce samples under
- * any config). Non-numeric waitTime previews as 0 s with a warning.
+ * any config). Non-numeric waitTime previews as 0 s with a warning. The
+ * '2025.0' format version is verified without a version warning; any other
+ * readable version (unknown, older, 2025.x minor, missing or non-string)
+ * previews best-effort with an explicit format version warning and
+ * isFullyResolved=false, while malformed structures still throw ParseError.
  */
 export function parseAutoStructure(
   text: string,
@@ -249,6 +386,8 @@ export function parseAutoStructure(
   }
 
   const ctx: ParseCtx = { fileName, warnings: [], groups: [], unsupportedTypes: [] };
+  const versionWarning = autoVersionWarning(root.version);
+  if (versionWarning) ctx.warnings.push(versionWarning);
   const segments: AutoSegment[] = [];
   flattenCommand(root.command, segments, ctx);
   if (segments.length === 0) {
@@ -258,30 +397,55 @@ export function parseAutoStructure(
     throw new ParseError('empty-trajectory', fileName, 'routine produced no motion');
   }
 
-  const paths: Record<string, ParsedPath> = {};
+  // Null-prototype map + Object.hasOwn: path names such as "toString" or
+  // "__proto__" are ordinary own keys, never prototype hits or prototype writes.
+  const paths: Record<string, ParsedPath> = Object.create(null) as Record<string, ParsedPath>;
   for (const seg of segments) {
-    if (seg.kind !== 'path' || paths[seg.pathName] !== undefined) continue;
-    const pathText = resolvePath(seg.pathName);
-    if (pathText === undefined) {
-      throw new ParseError(
-        'unrecognized-format',
+    if (seg.kind !== 'path' || Object.hasOwn(paths, seg.pathName)) continue;
+    let pathText: string | undefined;
+    try {
+      pathText = resolvePath(seg.pathName);
+    } catch (e) {
+      throw new PathPlannerReferenceError(
+        'path-parse-failed',
         fileName,
-        `routine references path "${seg.pathName}" — import the matching .path file too (drop it in the same batch)`,
+        `path resolver for "${displayName(seg.pathName)}" threw (${e instanceof ParseError ? e.kind : e instanceof Error ? e.name : typeof e}) — check the batch path lookup`,
+        seg.pathName,
+        e instanceof ParseError ? e.kind : undefined,
+      );
+    }
+    if (pathText === undefined) {
+      throw new PathPlannerReferenceError(
+        'missing-path',
+        fileName,
+        `routine references path "${displayName(seg.pathName)}" — import the matching .path file too (drop it in the same batch)`,
+        seg.pathName,
+      );
+    }
+    if (typeof pathText !== 'string') {
+      throw new PathPlannerReferenceError(
+        'path-parse-failed',
+        fileName,
+        `path resolver for "${displayName(seg.pathName)}" did not return .path JSON text`,
+        seg.pathName,
       );
     }
     try {
       paths[seg.pathName] = parsePathJson(pathText, `${seg.pathName}.path`);
     } catch (e) {
-      throw new ParseError(
-        'unrecognized-format',
+      throw new PathPlannerReferenceError(
+        'path-parse-failed',
         fileName,
-        `referenced path "${seg.pathName}" failed to parse: ${e instanceof Error ? e.message : e}`,
+        `referenced path "${displayName(seg.pathName)}" failed to parse: ${e instanceof Error ? e.message : String(e)}`,
+        seg.pathName,
+        e instanceof ParseError ? e.kind : undefined,
       );
     }
   }
 
   return {
     name: str(root.name, fileName.replace(/\.auto$/i, '')),
+    version: str(root.version, ''),
     segments,
     paths,
     commandWarnings: ctx.warnings,
@@ -295,7 +459,11 @@ export function parseAutoStructure(
  * paths are regenerated and time-shifted into place, waits hold the previous
  * end pose (or the first path pose before any motion) at 10 Hz and zero speed,
  * named commands become markers at their earliest
- * planned time with explicitly unknown duration.
+ * planned time with explicitly unknown duration. Event markers keep their
+ * outer label at the resolved position time and surface nested named
+ * commands at that same trigger time (concurrent upstream via
+ * EventScheduler, never added to path duration) with their own unknown-time
+ * warnings and unresolved timing status.
  * Warnings cover command-tree findings, per-path parse warnings,
  * segment-chaining discontinuities, and degenerate zero-duration motion
  * segments — this function never claims a config; the caller that chose one
@@ -314,6 +482,8 @@ export function generateAutoTrajectory(
   const events: TrajectoryEvent[] = [];
   const warnings = [...auto.commandWarnings];
   const unknownNamedCommands: string[] = [];
+  const unknownEventCommands: string[] = [];
+  let unresolvedEventCommand = false;
   const missingPathNames: string[] = [];
   let plannedPathS = 0;
   let declaredWaitS = 0;
@@ -345,14 +515,17 @@ export function generateAutoTrajectory(
       unknownNamedCommands.push(seg.name);
       if (seg.name) events.push({ name: seg.name, t: clock });
       // The marker stays at the earliest planned time; its duration is unknown.
-      if (!warnings.some((w) => w.includes('named commands'))) {
-        warnings.push('named commands run in unknown time — not counted in the timeline');
+      if (!warnings.includes(NAMED_COMMAND_UNKNOWN_WARNING)) {
+        warnings.push(NAMED_COMMAND_UNKNOWN_WARNING);
       }
     } else {
       // Hand-built or corrupted structures may reference paths with no
       // parsed source: skip the segment (never crash) but say which one —
       // import-time parsing throws for unresolved paths instead.
-      const path = auto.paths[seg.pathName];
+      const path =
+        auto.paths != null && Object.hasOwn(auto.paths, seg.pathName)
+          ? auto.paths[seg.pathName]
+          : undefined;
       if (!path) {
         if (!missingPathNames.includes(seg.pathName)) missingPathNames.push(seg.pathName);
         warnings.push(
@@ -360,6 +533,10 @@ export function generateAutoTrajectory(
         );
         segmentIndex++;
         continue;
+      }
+      for (const marker of path.eventMarkers ?? []) {
+        if (marker.commandUnresolved) unresolvedEventCommand = true;
+        for (const name of marker.commandNames ?? []) unknownEventCommands.push(name);
       }
       const gen = generateTrajectory(path, config);
       const pathDurationS = trajectoryDuration(gen.samples);
@@ -420,13 +597,16 @@ export function generateAutoTrajectory(
     warning.includes('unsupported command type') ||
     warning.includes('never finishes') ||
     warning.includes('invalid or non-numeric waitTime') ||
-    warning.includes('command nesting exceeds'),
+    warning.includes('command nesting exceeds') ||
+    warning.startsWith('format version') ||
+    warning.includes('malformed command'),
   );
   const timing: AutoTiming = {
     previewDurationS: trajectoryDuration(samples),
     plannedPathS,
     declaredWaitS,
     unknownNamedCommands,
+    unknownEventCommands,
     approximatedGroups,
     unsupportedCommandTypes,
     unlimitedPathNames: Object.entries(auto.paths)
@@ -435,6 +615,7 @@ export function generateAutoTrajectory(
     missingPathNames,
     isFullyResolved:
       unknownNamedCommands.length === 0 &&
+      !unresolvedEventCommand &&
       approximatedGroups.length === 0 &&
       unsupportedCommandTypes.length === 0 &&
       missingPathNames.length === 0 &&

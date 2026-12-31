@@ -38,6 +38,14 @@ const prefsCheck = vi.hoisted(() => ({
   install: vi.fn(() => Promise.resolve()),
 }));
 vi.mock('../src/update-check', () => ({
+  RELEASES_URL: 'https://github.com/LYT259/pathblender/releases',
+  formatPackageLabel: (format: 'deb' | 'rpm' | null) =>
+    format === 'deb' ? 'DEB' : format === 'rpm' ? 'RPM' : 'DEB / RPM',
+  getUpdateSupport: () => Promise.resolve({
+    supported: true,
+    packageFormat: null,
+    releasesUrl: 'https://github.com/LYT259/pathblender/releases',
+  }),
   runUpdateCheck: (channel: string, onEvent: (e: { kind: string }) => void) => {
     emit.checks.push(channel);
     onEvent({ kind: 'failed' });

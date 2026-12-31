@@ -4,8 +4,20 @@
  * video fallback. Canvas/MediaRecorder producers are injected — jsdom has
  * neither — so the tests exercise orchestration, naming and packaging.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { deserializeSession, type SessionTrajectory, type Trajectory } from '@pathblender/core';
+import {
+  REBUILT_2026,
+  deserializeSession,
+  detectCollisions,
+  makeSession,
+  parsePathFile,
+  type Alliance,
+  type SessionTrajectory,
+  type Trajectory,
+} from '@pathblender/core';
+import { robotsForAlliance, robotsForSession, restoreSessionAlliance } from '../src/session-alliance';
 import {
   buildSolutionPackage,
   listVideoMimes,
@@ -353,5 +365,108 @@ describe('buildSolutionPackage', () => {
     expect(origB).toBeDefined();
     expect(Array.from(await inflateEntry(origA))).toEqual(Array.from(bytesA));
     expect(Array.from(await inflateEntry(origB))).toEqual(Array.from(bytesB));
+  });
+
+  it('keeps mirrored .pb entries un-baked while preview and summary use the mirrored analysis view (#455)', async () => {
+    const rawA = readFileSync(resolve(__dirname, '../../../samples/ghostauto/straight_run.ghostauto'));
+    const rawB = readFileSync(resolve(__dirname, '../../../samples/ghostauto/stop_and_score.ghostauto'));
+    const trajA = parsePathFile(rawA.toString('utf8'), 'straight_run.ghostauto');
+    const trajB = parsePathFile(rawB.toString('utf8'), 'stop_and_score.ghostauto');
+    const sourceA: SessionTrajectory = {
+      ...makeSession(trajA, 0),
+      mirrored: true,
+      routeId: 'r-0001',
+      routeOptions: [{ id: 'r-0001', relPath: '0001/straight_run.ghostauto', trajectory: trajA }],
+      profileId: 'p-0001',
+      profileOptions: [{
+        id: 'p-0001',
+        relPath: '0001/settings.json',
+        profile: { name: 'Comp', geometry: trajA.geometry, moduleLocations: trajA.moduleLocations },
+      }],
+      sequence: { segments: [{ id: 's-1', routeId: 'r-0001', waitBeforeS: 0 }] },
+    };
+    const sourceB: SessionTrajectory = {
+      ...makeSession(trajB, 1),
+      visible: true,
+    };
+    const sources = [sourceA, sourceB];
+    const store = createImportOriginalsStore();
+    store.bindFilesToRobot(sourceA.trajectory.id, [{ file: new File([rawA], 'straight_run.ghostauto'), relPath: 'straight_run.ghostauto' }]);
+    store.bindFilesToRobot(sourceB.trajectory.id, [{ file: new File([rawB], 'stop_and_score.ghostauto'), relPath: 'stop_and_score.ghostauto' }]);
+
+    for (const alliance of ['blue', 'red'] as Alliance[]) {
+      const displayView = robotsForAlliance(sources, alliance, REBUILT_2026);
+      const sessionFrame = robotsForSession(sources, alliance, REBUILT_2026);
+      const conflicts = detectCollisions(displayView, { toleranceS: 0.2 });
+      expect(conflicts).toHaveLength(0);
+
+      let capturedSceneRobots: SessionTrajectory[] = [];
+      const result = await buildSolutionPackage({
+        robots: sessionFrame,
+        visibleRobots: displayView,
+        field: REBUILT_2026,
+        fieldId: REBUILT_2026.id,
+        customFieldForSession: undefined,
+        originalStore: store,
+        checkConditions: { toleranceS: 0.2, fieldVariant: 'andymark' },
+        conflicts,
+        bounds: [],
+        obstacleHits: [],
+        appVersion: '0.0.0-test',
+        capture: {
+          renderPng: async (scene) => {
+            capturedSceneRobots = scene.robots;
+            return PNG_BYTES;
+          },
+          recordVideo: async () => ({ bytes: MP4_BYTES, mime: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' }),
+        },
+      });
+
+      // Preview uses the actual mirrored analysis view.
+      expect(capturedSceneRobots[0]!.trajectory.samples[0]!.y)
+        .toBeCloseTo(displayView[0]!.trajectory.samples[0]!.y, 10);
+
+      const dir = readZipDirectory(result.zip);
+      const readme = new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === 'README.md')!));
+      expect(readme).toContain('Collision intervals 碰撞区间: 0');
+
+      // 完整方案.pb restores with exact mirrored poses and 0 collisions.
+      const fullPb = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '完整方案.pb')!)));
+      const fullScene = restoreSessionAlliance(fullPb);
+      expect(fullScene.alliance).toBe(alliance);
+      const fullView = robotsForAlliance(fullScene.robots, fullScene.alliance, REBUILT_2026);
+      expect(fullView[0]!.mirrored).toBe(true);
+      expect(fullView[1]!.mirrored).toBeUndefined();
+      expect(fullView[0]!.trajectory.samples[0]!.y).toBeCloseTo(displayView[0]!.trajectory.samples[0]!.y, 10);
+      expect(fullView[1]!.trajectory.samples[0]!.y).toBeCloseTo(displayView[1]!.trajectory.samples[0]!.y, 10);
+      expect(detectCollisions(fullView, { toleranceS: fullPb.checks.toleranceS })).toHaveLength(0);
+
+      // 各队方案/0001.pb restores solo mirrored geometry, poses, sequence & profile.
+      const team1Pb = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '各队方案/0001.pb')!)));
+      const team1Scene = restoreSessionAlliance(team1Pb);
+      expect(team1Scene.alliance).toBe(alliance);
+      const team1View = robotsForAlliance(team1Scene.robots, team1Scene.alliance, REBUILT_2026);
+      expect(team1View).toHaveLength(1);
+      expect(team1View[0]!.mirrored).toBe(true);
+      expect(team1View[0]!.profileId).toBe('p-0001');
+      expect(team1View[0]!.sequence).toEqual(sourceA.sequence);
+      expect(team1View[0]!.trajectory.geometry).toEqual(trajA.geometry);
+      expect(team1View[0]!.trajectory.samples[0]!.y).toBeCloseTo(displayView[0]!.trajectory.samples[0]!.y, 10);
+      expect(team1View[0]!.routeOptions![0]!.trajectory.samples[0]!.y).toBeCloseTo(displayView[0]!.routeOptions![0]!.trajectory.samples[0]!.y, 10);
+
+      // 各队方案/0002.pb restores solo un-mirrored geometry & poses.
+      const team2Pb = deserializeSession(new TextDecoder().decode(await inflateEntry(dir.find((e) => e.name === '各队方案/0002.pb')!)));
+      const team2Scene = restoreSessionAlliance(team2Pb);
+      expect(team2Scene.alliance).toBe(alliance);
+      const team2View = robotsForAlliance(team2Scene.robots, team2Scene.alliance, REBUILT_2026);
+      expect(team2View[0]!.mirrored).toBeUndefined();
+      expect(team2View[0]!.trajectory.samples[0]!.y).toBeCloseTo(displayView[1]!.trajectory.samples[0]!.y, 10);
+
+      // Byte-identical original files.
+      expect(Array.from(await inflateEntry(dir.find((e) => e.name === '原始导入文件/0001/straight_run.ghostauto')!)))
+        .toEqual(Array.from(rawA));
+      expect(Array.from(await inflateEntry(dir.find((e) => e.name === '原始导入文件/0002/stop_and_score.ghostauto')!)))
+        .toEqual(Array.from(rawB));
+    }
   });
 });

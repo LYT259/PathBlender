@@ -70,9 +70,17 @@ interface ExportScene {
 }
 
 export interface SolutionPackageOptions {
-  /** Alliance-view robots — the same array File ▸ Save serializes. */
+  /**
+   * Session-persistence robots (`robotsForSession`: alliance-flipped, with
+   * per-team `mirrored` kept as a slot flag and never baked into samples) —
+   * the same array File ▸ Save serializes into `.pb` files (#455).
+   */
   robots: SessionTrajectory[];
-  /** The replay image set: exactly what the 2D workspace shows (visible robots). */
+  /**
+   * The replay image set: the derived analysis/display view (`robotsForAlliance`
+   * + season geometry, visible robots only), matching what the 2D workspace
+   * renders and what `conflicts`/`bounds`/`obstacleHits` were computed on.
+   */
   visibleRobots: SessionTrajectory[];
   field: FieldPackage;
   fieldId: string;

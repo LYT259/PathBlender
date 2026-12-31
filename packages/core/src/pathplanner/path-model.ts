@@ -44,9 +44,160 @@ export interface PointTowardsZone {
 }
 
 export interface PathEventMarker {
+  /** Outer trigger name (`triggerName` upstream), independent of command names. */
   name: string;
   waypointRelativePos: number;
   endWaypointRelativePos: number | null;
+  /** Named command labels inside eventMarkers[].command (depth-first, unique per marker). */
+  commandNames?: string[];
+  /**
+   * True when marker.command carries timing/execution semantics not represented
+   * on the path timeline (named commands of unknown duration, unsupported types,
+   * nested path motion, empty race, invalid waitTime or nesting beyond 12 levels).
+   */
+  commandUnresolved?: boolean;
+}
+
+/** Stable .path caveat for unknown-duration marker commands (distinct from .auto routine named commands). */
+export const EVENT_MARKER_UNKNOWN_DURATION_WARNING =
+  'event marker commands run in unknown time — not counted in the timeline';
+
+const MARKER_COMMAND_DEPTH_LIMIT = 12;
+const MARKER_WARNING_LIMIT = 16;
+
+function markerText(raw: string): string {
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]+/g, ' ')
+    .trim();
+  if (!cleaned) return '<unnamed>';
+  const chars = Array.from(cleaned);
+  return chars.length > 80 ? `${chars.slice(0, 80).join('')}…` : cleaned;
+}
+
+/**
+ * Inspect a PathPlanner marker `command` tree (CommandUtil at v2025.2.7, MIT).
+ * Upstream PathPlannerTrajectory.java L108-121 emits a ScheduleCommandEvent
+ * for `marker.command` at `marker.position()`, and EventScheduler runs it
+ * CONCURRENTLY with path following (path duration is never extended, and
+ * commands still running at path end are cancelled). We therefore never
+ * push marker commands/waits/nested paths into sequential driving segments
+ * or invent durations: we extract traceable named command labels, flag
+ * unresolved timing, and emit bounded, non-sensitive warnings.
+ */
+function analyzeMarkerCommandTree(
+  command: unknown,
+  markerName: string,
+): { commandNames: string[]; unresolved: boolean; warnings: string[] } {
+  const label = markerText(markerName);
+  const commandNames: string[] = [];
+  const warnings: string[] = [];
+  let unresolved = false;
+
+  const warn = (message: string): void => {
+    if (warnings.length < MARKER_WARNING_LIMIT && !warnings.includes(message)) {
+      warnings.push(message);
+    }
+  };
+  const addNamed = (rawName: unknown): void => {
+    const name = str(rawName, '');
+    if (name && !commandNames.includes(name)) commandNames.push(name);
+    unresolved = true;
+  };
+
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > MARKER_COMMAND_DEPTH_LIMIT) {
+      unresolved = true;
+      warn(
+        `event marker "${label}" command nesting exceeds the 12-level limit — deeper commands are omitted and their duration is not represented`,
+      );
+      return;
+    }
+    const rec = asRecord(node);
+    if (!rec) {
+      unresolved = true;
+      warn(
+        `event marker "${label}" has a malformed command entry (expected an object with "type" and "data") — duration is not represented`,
+      );
+      return;
+    }
+    const type = str(rec.type, '');
+    const dataInvalid = rec.data !== undefined && asRecord(rec.data) === undefined;
+    const data = asRecord(rec.data) ?? {};
+    if (dataInvalid) {
+      unresolved = true;
+      warn(
+        `event marker "${label}" command type "${markerText(type)}" has malformed data (expected an object) — duration is not represented`,
+      );
+    }
+
+    switch (type) {
+      case 'sequential':
+      case 'parallel':
+      case 'race':
+      case 'deadline':
+      case 'group': {
+        const rawCommands = data.commands;
+        if (rawCommands !== undefined && asArray(rawCommands) === undefined) {
+          unresolved = true;
+          warn(
+            `event marker "${label}" group "${type}" has malformed commands (expected an array) — duration is not represented`,
+          );
+          return;
+        }
+        const children = asArray(rawCommands) ?? [];
+        if (children.length === 0 && type === 'race') {
+          unresolved = true;
+          warn(
+            `event marker "${label}" contains an empty "race" command group which never finishes under WPILib — duration cannot be assigned`,
+          );
+          return;
+        }
+        for (const child of children) walk(child, depth + 1);
+        return;
+      }
+      case 'named': {
+        addNamed(data.name);
+        return;
+      }
+      case 'wait': {
+        const raw = data.waitTime;
+        const expression = asRecord(raw);
+        const value = expression ? expression.val : raw;
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          unresolved = true;
+          warn(
+            `event marker "${label}" wait command has invalid or non-numeric waitTime — marker command timing is unresolved`,
+          );
+        }
+        return;
+      }
+      case 'path': {
+        unresolved = true;
+        const nestedName = str(data.pathName, '');
+        warn(
+          `event marker "${label}" command references path "${nestedName ? markerText(nestedName) : '<missing pathName>'}" — nested path motion in an event is not added to the path timeline`,
+        );
+        return;
+      }
+      default: {
+        unresolved = true;
+        warn(
+          `event marker "${label}" has unsupported command type "${type ? markerText(type) : '<missing type>'}" — command is not scheduled and its duration is not represented`,
+        );
+      }
+    }
+  };
+
+  if (command !== null && command !== undefined) {
+    if (!asRecord(command)) {
+      unresolved = true;
+      warn(`event marker "${label}" command is not an object — ignored and its duration is not represented`);
+    } else {
+      walk(command, 0);
+    }
+  }
+
+  return { commandNames, unresolved, warnings };
 }
 
 export interface ParsedPath {
@@ -65,9 +216,56 @@ export interface ParsedPath {
   parseWarnings: string[];
 }
 
-function vec2(v: unknown): Vec2 {
+/** Type of an untrusted JSON value for a parse error. Never echoes file content. */
+function jsonTypeName(v: unknown): string {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'an array';
+  if (typeof v === 'number') return Number.isFinite(v) ? 'a finite number' : 'a non-finite number';
+  if (typeof v === 'string') return 'a string';
+  if (typeof v === 'boolean') return 'a boolean';
+  return typeof v === 'object' ? 'an object' : typeof v;
+}
+
+/** The error for a malformed coordinate: names the file, the waypoint or zone and the field (#449). */
+function malformedGeometry(fileName: string, where: string, detail: string): never {
+  throw new ParseError('unrecognized-format', fileName, `${fileName}: ${where}: ${detail}`);
+}
+
+/**
+ * One load-bearing coordinate pair, meters. PathPlanner writes every
+ * coordinate as a JSON number and its loaders reject anything else
+ * (Waypoint.fromJson → Translation2d.fromJson at v2025.2.7, GUI
+ * lib/path/waypoint.dart and PathPlannerLib alike): a string, null, a
+ * missing axis or a non-finite number fails the file instead of moving the
+ * point. Substituting 0 here used to yield a different route that still
+ * imported cleanly, so the file is rejected. `where` locates the waypoint
+ * or zone (1-based), `field` is the JSON key being read.
+ */
+function vec2(v: unknown, fileName: string, where: string, field: string): Vec2 {
   const r = asRecord(v);
-  return { x: r ? num(r.x, 0) : 0, y: r ? num(r.y, 0) : 0 };
+  if (!r) {
+    malformedGeometry(
+      fileName,
+      where,
+      `"${field}" must be an object with numeric "x" and "y" (meters) — found ${v === undefined ? 'nothing (field is missing)' : jsonTypeName(v)}`,
+    );
+  }
+  const x = finiteNumber(r.x);
+  const y = finiteNumber(r.y);
+  if (x === undefined || y === undefined) {
+    const axis = x === undefined ? 'x' : 'y';
+    const raw = r[axis];
+    malformedGeometry(
+      fileName,
+      where,
+      `"${field}.${axis}" must be a finite number (meters) — found ${raw === undefined ? 'nothing (field is missing)' : jsonTypeName(raw)}`,
+    );
+  }
+  return { x, y };
+}
+
+function finiteNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
 function constraintsFromJson(v: unknown): PathConstraints {
@@ -96,15 +294,17 @@ export function parsePathJson(text: string, fileName: string): ParsedPath {
     throw new ParseError('empty-trajectory', fileName, 'path needs ≥ 2 waypoints');
   }
   const waypoints: Waypoint[] = [];
-  for (const w of waypointsJson) {
+  for (const [index, w] of waypointsJson.entries()) {
+    const where = `waypoint ${index + 1} of ${waypointsJson.length}`;
     const r = asRecord(w);
-    if (!r?.anchor) {
-      throw new ParseError('unrecognized-format', fileName, 'waypoint missing anchor');
+    if (!r) {
+      malformedGeometry(fileName, where, `must be an object with an "anchor" — found ${jsonTypeName(w)}`);
     }
     waypoints.push({
-      anchor: vec2(r.anchor),
-      prevControl: r.prevControl != null ? vec2(r.prevControl) : null,
-      nextControl: r.nextControl != null ? vec2(r.nextControl) : null,
+      anchor: vec2(r.anchor, fileName, where, 'anchor'),
+      // A null (or absent) control point is the legal "empty" form upstream.
+      prevControl: r.prevControl != null ? vec2(r.prevControl, fileName, where, 'prevControl') : null,
+      nextControl: r.nextControl != null ? vec2(r.nextControl, fileName, where, 'nextControl') : null,
     });
   }
 
@@ -130,27 +330,47 @@ export function parsePathJson(text: string, fileName: string): ParsedPath {
   }
 
   const pointTowardsZones: PointTowardsZone[] = [];
-  for (const z of asArray(root.pointTowardsZones) ?? []) {
+  const zonesJson = asArray(root.pointTowardsZones) ?? [];
+  for (const [index, z] of zonesJson.entries()) {
     const r = asRecord(z);
     if (!r) continue;
     pointTowardsZones.push({
       minWaypointRelativePos: num(r.minWaypointRelativePos, 0),
       maxWaypointRelativePos: num(r.maxWaypointRelativePos, 0),
       name: str(r.name, ''),
-      fieldPosition: vec2(r.fieldPosition),
+      fieldPosition: vec2(
+        r.fieldPosition,
+        fileName,
+        `point-towards zone ${index + 1} of ${zonesJson.length}`,
+        'fieldPosition',
+      ),
       rotationOffsetRad: (num(r.rotationOffset, 0) * Math.PI) / 180,
     });
   }
 
   const eventMarkers: PathEventMarker[] = [];
+  const markerCommandWarnings: string[] = [];
+  let hasNamedMarkerCommand = false;
   for (const m of asArray(root.eventMarkers) ?? []) {
     const r = asRecord(m);
     if (!r) continue;
+    const markerName = str(r.name, '');
+    const finding = analyzeMarkerCommandTree(r.command, markerName);
+    if (finding.commandNames.length > 0) {
+      hasNamedMarkerCommand = true;
+      const namesList = finding.commandNames.map((n) => `"${markerText(n)}"`).join(', ');
+      markerCommandWarnings.push(
+        `event marker "${markerText(markerName)}" named command (${namesList}) runs in unknown time — event command time is not counted in the path timeline`,
+      );
+    }
+    for (const w of finding.warnings) markerCommandWarnings.push(w);
     eventMarkers.push({
-      name: str(r.name, ''),
+      name: markerName,
       waypointRelativePos: num(r.waypointRelativePos, 0),
       endWaypointRelativePos:
         r.endWaypointRelativePos != null ? num(r.endWaypointRelativePos, 0) : null,
+      commandNames: finding.commandNames,
+      commandUnresolved: finding.unresolved,
     });
   }
 
@@ -175,6 +395,9 @@ export function parsePathJson(text: string, fileName: string): ParsedPath {
   if (root.isReversed === true) {
     parseWarnings.push('legacy "isReversed" flag applied as "reversed"');
   }
+  const boundedMarkerWarnings = [...new Set(markerCommandWarnings)].slice(0, MARKER_WARNING_LIMIT);
+  if (hasNamedMarkerCommand) boundedMarkerWarnings.push(EVENT_MARKER_UNKNOWN_DURATION_WARNING);
+  parseWarnings.push(...new Set(boundedMarkerWarnings));
 
   return {
     name: str(root.name, fileName.replace(/\.path$/i, '')),

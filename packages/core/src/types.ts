@@ -25,7 +25,7 @@ export interface TrajectorySample {
   y: number;
   /** Robot heading in world frame (for differential drives, path heading). */
   heading: number;
-  /** Field-frame linear velocity; vy is always 0 for differential drives. */
+  /** Field-frame linear velocity; differential trajectories also store field-frame vx/vy (v·cos heading, v·sin heading). */
   vx: number;
   vy: number;
   omega: number;

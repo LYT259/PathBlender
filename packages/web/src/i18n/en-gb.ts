@@ -26,7 +26,7 @@ export const enGbOverrides: Partial<Record<MessageKey, string>> = {
   // Colour-blind (-our)
   'prefs.colorblind': 'Colour-blind palette',
   // unrecognised (-ise)
-  'import.unrecognized': 'unrecognised format ({f}) — supported: Choreo .traj, .ghostauto, PathPlanner .path',
+  'import.unrecognized': 'unrecognised format ({f}) — supported: Choreo .traj, .ghostauto, PathPlanner .path / .auto, .wpilog',
   // Minimise (-ise)
   'menu.minimize': 'Minimise',
 };

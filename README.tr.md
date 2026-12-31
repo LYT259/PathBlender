@@ -31,18 +31,18 @@ PathBlender bu boşluğu doldurur:
 - **Birleşik zaman çizelgesinde oynatma** — tüm robotlar tek bir otonom saatinde (15 sn; 2026 sezonunda 20 sn), oynat / duraklat / sürükle / hız kontrolü (0,25×–1×);
 - **Çakışma ve girişim denetimi** — tüm zaman çizelgesi boyunca tampon dikdörtgeni (OBB) örtüşme kontrolü; çakışma raporu (kimler, ne zaman, nerede) ve saha dışı işaretleriyle;
 - **3B saha görünümü** — FRC 2022–2026 resmî saha modelleri (yapılar farklıysa kaynak ve AndyMark varyantları), serbest yörünge ve tek tıkla sığdırma; içe aktarılan özel sahalar 2B kalır. 2B görünüm sezon başına şematik ve gerçekçi iki stil sunar, resmî AprilTag yerleşimi üstte gösterilir;
-- **Rota kütüphanesi** — bir takımın tamam deploy klasörünü içe aktarın: alâkasız dosyalar atlanır, her yol kütüphaneye girer; her robotun yanındaki seçici etkin otonomunu canlı değiştirir. PathPlanner `settings.json` dosyaları gerçek tampon boyutlarını uygular;
+- **Rota kütüphanesi** — bir takımın tamam deploy klasörünü içe aktarın: alâkasız dosyalar atlanır, her yol o takımın kütüphanesine girer; etkin otonom daha sonra oradan değiştirilebilir. PathPlanner/Choreo `settings.json` (veya `.chor`) dosyaları, takımın `.path` / `.auto` yollarına robotunun desteklenen boyutlarını ve zamanlamasını uygular;
 
 - **Sıfır kurulum, sıfır yükleme (web)** — statik bir web uygulaması: yol dosyaları tarayıcınızda yerel olarak çözümlenir ve denetlenir;
 - **Ayrıca masaüstü uygulaması** — macOS, Windows ve Linux için hafif bir Tauri kabuğunda aynı arayüz; oturum kaydetme/açma, GIF tekrar oynatma ve çözüm paketi dışa aktarma ile uygulama içi güncellemeler (kararlı veya beta kanalı) ekler. Masaüstünün güncelleme denetimleri GitHub Releases'e bağlanır.
-- **Bluetooth ile yakın paylaşım** (yalnızca masaüstü) — yol dosyalarını yanındaki bilgisayara doğrudan Bluetooth ile aktarın; web'de yok.
+- **Bluetooth ile yakın paylaşım** (yalnızca masaüstü; Beta) — yol dosyalarını yanındaki bilgisayara doğrudan Bluetooth ile aktarın; web'de yok.
 
 ## Hızlı başlangıç
 
 1. Uygulamayı edinin (aşağıya bakın) — ya da giriş ekranındaki **İlk yol denetiminizi deneyin** düğmesiyle üç sentetik yolla yönlendirilmiş bir alıştırma yapın. **Bir örnek deneyin** ise ayrı olarak yerleşik çok robotlu oturumu açar.
 2. İttifak ortağı her takımın yol dosyalarını içe aktarın — `.traj`, `.ghostauto`, `.path`, `.auto` serbestçe karıştırılabilir (tek dosya ya da bütün klasör; web'de de masaüstünde de; bir `.auto`'nun referans verdiği her `.path` aynı grupta gelmelidir). Bozuk dosyalar tek tek, nedenleriyle bildirilir; diğerlerini durdurmaz.
-3. **Oynat**'a basın. Çakışmalar sahada kırmızı halkalar, zaman çizelgesinde kırmızı bölümler ve çakışma panelinde kayıtlar (kimler, ne zaman, nerede) olarak görünür — birine tıklayın, saat o ana atlayasın.
-4. İnceleyin: kütüphaneden robotun rotasını değiştirin, ittifak görünümünü çevirin veya saati ilerletin. Ne değişmesi gerektiğini anladığınızda, yolu sahibi olan takımın aracında değişikliği yapın, yeniden dışa aktarın ve yeni dosyayı bırakın — oturum yerinde güncellenir.
+3. **Oynat**'a basın. Çakışmalar 2B sahada kırmızı halkalar, kırmızı tamponlar ve denetim panelinde kayıtlar (kimler, ne zaman, nerede) olarak görünür — birine tıklayın, saat o ana atlayasın. Gizli robotlar denetimlerin dışında tutulur.
+4. İnceleyin: kütüphaneden robotun rotasını değiştirin, ittifak görünümünü çevirin veya saati ilerletin. Ne değişmesi gerektiğini anladığınızda, yolu sahibi olan takımın aracında değişikliği yapın, yeniden dışa aktarın ve yeni dosyayı içe aktarın (yeni bir robot olarak eklenir; eskisini gizleyin veya kaldırın), sonra yeniden denetleyin.
 5. Sonucu **paylaşın**: bir oturum dosyası kaydedin ya da 2B görünümün GIF tekrarını dışa aktarın — ortağın ihtiyacı olan her şeyi içeren çözüm paketiyle birlikte — ittifak sohbetine (masaüstü uygulaması).
 
 ![Çakışma raporu](docs/screenshots/collision-report.png)
@@ -55,19 +55,23 @@ PathBlender bu boşluğu doldurur:
 | `.ghostauto` | PathPlanner Collaborative fork (FRC 103, MIT) | Tampon geometrisini ve takım adını içerir |
 | `.path` | PathPlanner (MIT) | Yörünge yerel olarak üretilir — taşınmış PathPlannerLib algoritması |
 | `.auto` | PathPlanner (MIT) | Bekleme/komut anlamlarıyla yol dizileri |
-| `settings.json` | PathPlanner (MIT) | O projedeki robotların tampon boyutları |
-| `.wpilog` | WPILib (BSD-3) | Gerçek robot kaydı: pose girdisini ve otonom aralığı seçin, kaydedilen yolu planlananların yanında oynatın |
+| `settings.json` / `.chor` | PathPlanner / Choreo (MIT / BSD-3) | O projedeki robotun `.path` / `.auto` yolları için boyutları ve zamanlaması; bu dosya olmadan zamanlama varsayılan değerlerle bir tahmindir |
+| `.wpilog` (Beta) | WPILib (BSD-3) | Gerçek robot kaydı: pose girdisini ve otonom aralığı seçin (bir DriverStation sinyali aralığı kendiliğinden bulur; yoksa başlangıç ve sonu yazın), kaydedilen yolu planlananların yanında oynatın |
+| `.hoot` (Beta, yalnızca masaüstü) | CTRE | Resmî owlet dönüştürücüsüyle yerel olarak dönüştürülür; uygulama bu dönüştürücüyü ilk içe aktarmada onayınızla indirir (tek seferlik internet gerekir; sonrasında çevrimdışı çalışır). Web'de önce Phoenix Tuner ile `.wpilog`'a dönüştürün |
 | `.pb` | Bu proje | Oturum dosyası: tüm robotlar + ayarlar + saha (yeniden adlandırmadan önceki `.ghpb.json` de açılır) |
 
 Sahalar: FRC 2022–2026 yerleşik; ayrıca kalibrasyonlu özel saha içe aktarma ve bir WPILib/PhotonVision AprilTag yerleşim JSON'u (başka her sezon veya bir antrenman sahaları için kullanın).
 
+Zamanlama: `.path` / `.auto` yolları yerel olarak üretilir ve her robot zamanının nereden geldiğini gösterir (gerçek kayıt, takımın gerçek yapılandırması, kısmi veya varsayılan tahmin). Bir `.auto`'da açık beklemeler sayılır, adlandırılmış komutlar bilinmeyen bir süre sürer ve paralel/race/deadline grupları sırayla önizlenir. Sonuçları robotta doğrulayın.
+
 ## Nereden edinilir
 
+- **Sürümü seçin**: sürüm sayfasında **Latest** kararlı sürümdür, **Pre-release** olarak işaretlenmişler Beta'dır. Günlük içe aktarma (`.wpilog`, `.hoot`), plan/günlük karşılaştırması ve yakın paylaşım v0.1.9'da yok; bunlar için bir Beta kullanın.
 - **macOS** (macOS 13+) — [GitHub Releases](https://github.com/LYT259/pathblender/releases) sayfasından Universal DMG'yi (`*_universal.dmg`; Apple Silicon ve Intel için tek indirme) indirin, açın ve PathBlender'ı Uygulamalar'a sürükleyin.
-- **Windows** (x86_64) — sürüm sayfasından NSIS kurulum dosyasını `*_x64-setup.exe` (çevrimiçi) veya `*_x64-offline-setup.exe` (çevrimdışı, WebView2 gömülü) indirin ve çalıştırın.
+- **Windows** (x86_64) — sürüm sayfasından NSIS kurulum dosyasını `*_x64-setup.exe` (çevrimiçi) veya `*_x64-offline-setup.exe` (çevrimdışı, WebView2 gömülü; yalnızca Beta sürümlerde) indirin ve çalıştırın.
 - **Linux** (x86_64) — sürüm sayfasından DEB, AppImage veya RPM paketini indirin (terminalle kurulum örnekleri kullanıcı kılavuzunda). Uygulama içi güncellemeler AppImage'ı kullanacak; DEB/RPM kullanıcıları yeni paketi eskisinin üzerine kurarak güncelleyecek.
 - Güncellemeler: menü **PathBlender → Güncellemeleri Denetle…** (beta sürümlerde önce **Tercihler → Güncellemeler**'den beta kanalını açın). Sürüm sayfasındaki diğer dosyalar (`.tar.gz`, `.sig`, `.json`) güncelleyiciye aittir — onlara ihtiyacınız yok.
-- **Web uygulaması** (görüntüleyici yapımı: uygulama ile aynı içe aktarmalar — dosyalar ve bütün klasörler — artı oynatma ve denetim; oturum kaydetme / GIF ve çözüm paketi dışa aktarma yok) — resmî site [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/); [pathblender.pages.dev](https://pathblender.pages.dev) yedek ayna site olarak hizmet verir.
+- **Web uygulaması** (Beta kodunu çalıştırır: uygulama ile aynı içe aktarmalar — dosyalar ve bütün klasörler — artı oynatma, denetim ve plan/günlük karşılaştırması; kayıtlı oturumları açabilir ama hiçbir şey kaydedemez veya dışa aktaramaz) — resmî site [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/); [pathblender.pages.dev](https://pathblender.pages.dev) yedek ayna site olarak hizmet verir.
 
 ## Gizlilik
 

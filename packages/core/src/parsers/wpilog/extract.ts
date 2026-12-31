@@ -401,21 +401,26 @@ export function buildSamples(
   }
 
   // Centered finite differences within non-gapped neighborhoods; a sample
-  // adjacent to a gap gets a one-sided difference, gap edges get zero.
+  // adjacent to a gap/jump differentiates only against its non-gapped
+  // neighbour and stays zero when no such neighbour exists.
   const samples = built.map((item) => item.sample);
+  const hasLink = (i: number, j: number): boolean =>
+    i >= 0 && j >= 0 && i < samples.length && j < samples.length &&
+    Math.abs(i - j) === 1 &&
+    built[Math.min(i, j)]!.nextGapKind === undefined &&
+    Math.abs(samples[j]!.t - samples[i]!.t) > 1e-9;
+
   for (let i = 0; i < samples.length; i++) {
     const prevGap = i > 0 && built[i - 1]!.nextGapKind !== undefined;
     const nextGap = built[i]!.nextGapKind !== undefined;
     if (prevGap || nextGap) {
-      const side = prevGap && i + 1 < samples.length && !nextGap ? i + 1 : i - 1;
-      if (side >= 0 && side < samples.length) {
-        oneSidedVelocity(samples, i, side);
-      }
+      if (hasLink(i, i + 1)) oneSidedVelocity(samples, i, i + 1);
+      else if (hasLink(i, i - 1)) oneSidedVelocity(samples, i, i - 1);
       continue;
     }
     if (i === 0 || i === samples.length - 1) {
-      const side = i === 0 ? Math.min(1, samples.length - 1) : Math.max(0, samples.length - 2);
-      oneSidedVelocity(samples, i, side);
+      const side = i === 0 ? i + 1 : i - 1;
+      if (hasLink(i, side)) oneSidedVelocity(samples, i, side);
       continue;
     }
     const a = samples[i - 1]!;
@@ -435,10 +440,13 @@ function oneSidedVelocity(samples: TrajectorySample[], i: number, j: number): vo
   const a = samples[i]!;
   const b = samples[j]!;
   const dt = b.t - a.t;
-  if (dt <= 1e-9) return;
-  a.vx = (b.x - a.x) / dt;
-  a.vy = (b.y - a.y) / dt;
-  a.omega = shortestAngleDelta(a.heading, b.heading) / dt;
+  if (Math.abs(dt) <= 1e-9) return;
+  const vx = (b.x - a.x) / dt;
+  const vy = (b.y - a.y) / dt;
+  const omega = shortestAngleDelta(a.heading, b.heading) / dt;
+  a.vx = vx === 0 ? 0 : vx;
+  a.vy = vy === 0 ? 0 : vy;
+  a.omega = omega === 0 ? 0 : omega;
 }
 
 function shortestAngleDelta(from: number, to: number): number {

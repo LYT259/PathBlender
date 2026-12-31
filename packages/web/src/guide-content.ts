@@ -149,14 +149,14 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     },
     points: [
       {
-        en: 'Switch a robot’s route live from the picker beside it — import a folder to fill its route library first.',
-        hans: '在机器人旁的选择器里实时切换当前路线——先导入文件夹即可填满它的路线库。',
-        hant: '在機器人旁的選擇器裡即時切換目前路徑——先匯入資料夾即可填滿它的路徑庫。',
+        en: 'Open “Arrange timeline” (from a robot’s card, under the timeline, the Edit menu, or press E) to compare plans. When you use “Import folder” to load a team’s alternative routes, remove the placed segment (“Remove route” or Delete) and click or drag another route from the library above the track to switch its active plan.',
+        hans: '打开「编排时间轴」（点机器人卡片、时间轴下方按钮、「编辑」菜单或按 E）比较方案。用「导入文件夹」载入某队的多条备选路线后，选中已放置的路线并点「移除路线」（或按 Delete），再从轨道上方的路线库点选或拖入另一条路线即可切换当前自动。',
+        hant: '開啟「編排時間軸」（點選機器人卡片、時間軸下方按鈕、「編輯」選單或按 E）比較方案。用「匯入資料夾」載入某隊的多條備選路徑後，選取已放置的路徑並點選「移除路線」（或按 Delete），再從軌道上方的路徑庫點選或拖曳另一條路徑即可切換目前自動。',
       },
       {
-        en: 'Open a robot’s arrangement to shift its start time and compare “their plan A vs plan B” against the rest of the alliance.',
-        hans: '打开机器人的编排可调整起步时间，把「他们的 A 方案 vs B 方案」与其余联盟路径对比。',
-        hant: '開啟機器人的編排可調整起步時間，把「他們的 A 方案 vs B 方案」與其餘聯盟路徑對比。',
+        en: 'For a single imported route — or any placed segment — drag it along the track or edit its “Start” time in “Arrange timeline” to delay start and compare “their plan A vs plan B” against the rest of the alliance.',
+        hans: '单条导入路线（或任意已放置片段）同样可在「编排时间轴」里直接拖动片段，或选中后修改「开始」时间来延后起步，把「他们的 A 方案 vs B 方案」与其余联盟路径对比。',
+        hant: '單條匯入路徑（或任意已放置片段）同樣可在「編排時間軸」裡直接拖曳片段，或選取後修改「開始」時間來延後起步，把「他們的 A 方案 vs B 方案」與其餘聯盟路徑對比。',
       },
       {
         en: 'Every adjustment here is an analysis view: your imported files are never rewritten.',

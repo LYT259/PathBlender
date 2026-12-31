@@ -86,6 +86,14 @@ export interface RobotProfile {
    * resolver; Task 2 provenance 'invalid' state). Undefined on clean files.
    */
   rejectedGenerationFields?: Readonly<Record<string, unknown>>;
+  /**
+   * Geometry fields the file carried but whose values the guards rejected:
+   * upstream settings.json field name ('bumperOffsetX' / 'bumperOffsetY') →
+   * raw value as found in the file. The axis falls back to 0 and the
+   * application warns (profile-apply.ts); timing provenance is untouched.
+   * Undefined on clean files.
+   */
+  rejectedGeometryFields?: Readonly<Record<string, unknown>>;
 }
 
 /** Plausible free speed at the wheel — guards a misread vmax unit. */
@@ -119,6 +127,45 @@ function readFlatModuleLocations(source: Record<string, unknown>): ModuleLocatio
 
 function readModuleLocations(source: Record<string, unknown>): ModuleLocation[] {
   return readFlatModuleLocations(source) ?? readNestedModuleLocations(source);
+}
+
+/**
+ * bumperOffsetX / bumperOffsetY of a PP settings.json (#458): the bumper-box
+ * center offset in meters from the robot origin in the robot frame (+X
+ * forward, +Y left), rotated with the heading. Same frame as the module
+ * positions; PathPlanner's field painter applies the identical transform
+ * (path_painter_util.dart paintRobotOutlinePixels at v2025.2.7: translate to
+ * the pose, rotate by the heading, translate by the offset, draw the box).
+ * Units are the GUI's ('Bumper Offset X (M)', robot_config_settings.dart).
+ * PathPlannerLib never reads the two fields (RobotConfig.fromGUISettings), so
+ * they are geometry only and never touch dynamics or timing.
+ *
+ * Upstream defaults an absent or null field to 0.0 and fails to load any
+ * other type (home_page.dart _setPrefDoubleFromJSON,
+ * Defaults.bumperOffsetX). An offset the bumper box cannot hold — |offset|
+ * beyond half the bumper size on that axis, e.g. inches typed as meters —
+ * is likewise unusable. A rejected axis becomes 0 and is recorded so the
+ * application can warn: invalid ≠ absent.
+ */
+function ppBumperOffsets(
+  source: Record<string, unknown>,
+  root: Record<string, unknown>,
+  lengthM: number,
+  widthM: number,
+): { offsetX: number; offsetY: number; rejected?: Record<string, unknown> } {
+  const rejected: Record<string, unknown> = {};
+  // Same placement as robotWidth / robotLength: top-level flat in
+  // v2025.2.7, inside the legacy nested robotConfig in older files.
+  const axis = (key: 'bumperOffsetX' | 'bumperOffsetY', halfExtentM: number): number => {
+    const raw = source[key] !== undefined ? source[key] : root[key];
+    if (raw === undefined || raw === null) return 0;
+    const usable = typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) <= halfExtentM + 1e-9;
+    if (!usable) rejected[key] = raw;
+    return usable ? (raw as number) : 0;
+  };
+  const offsetX = axis('bumperOffsetX', lengthM / 2);
+  const offsetY = axis('bumperOffsetY', widthM / 2);
+  return { offsetX, offsetY, rejected: Object.keys(rejected).length > 0 ? rejected : undefined };
 }
 
 function readNestedModuleLocations(source: Record<string, unknown>): ModuleLocation[] {
@@ -290,9 +337,9 @@ function choreoProjectProfile(
  * Present in the v2025.2.7 file but not consumed here:
  * - pathFolders, autoFolders — UI tree organization only, no generation role.
  * - robotFeatures — field-overlay display features (serialized feature JSON).
- * - bumperOffsetX/bumperOffsetY — bumper-box display/collision offset; no
- *   timing effect (candidate for future geometry mapping, not a generation
- *   input; robotWidth/robotLength already feed RobotGeometry).
+ * - bumperOffsetX/bumperOffsetY — bumper-box center offset, consumed one
+ *   level up by ppBumperOffsets as geometry only; no timing effect
+ *   (PathPlannerLib never reads them at v2025.2.7).
  * - robotTrackwidth — consumed one level up (diff-drive module layout when
  *   holonomicMode is false), not a scalar dynamics field.
  */
@@ -394,10 +441,15 @@ export function parseRobotProfile(text: string, fileName: string): RobotProfile 
   // Shape test: at least one finite dimension makes this a profile file.
   if ((typeof width === 'number' && Number.isFinite(width)) ||
       (typeof length === 'number' && Number.isFinite(length))) {
+    const lengthM = num(length, DEFAULT_GEOMETRY.lengthM);
+    const widthM = num(width, DEFAULT_GEOMETRY.widthM);
+    const bumper = ppBumperOffsets(source, root, lengthM, widthM);
     const geometry: RobotGeometry = {
       ...DEFAULT_GEOMETRY,
-      widthM: num(width, DEFAULT_GEOMETRY.widthM),
-      lengthM: num(length, DEFAULT_GEOMETRY.lengthM),
+      widthM,
+      lengthM,
+      offsetX: bumper.offsetX,
+      offsetY: bumper.offsetY,
     };
     // "File didn't say" must stay undefined, not false: the value feeds the
     // generator's holonomic/differential switch downstream, and a file that
@@ -432,6 +484,7 @@ export function parseRobotProfile(text: string, fileName: string): RobotProfile 
       holonomic,
       dynamics,
       rejectedGenerationFields: rejected,
+      rejectedGeometryFields: bumper.rejected,
       defaultConstraints: ppDefaultConstraints(root),
     };
   }
