@@ -26,11 +26,12 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: node scripts/beta-change-policy.mjs "$BASE" "$HEAD"
-  windows:
+
+  windows-web:
     needs: policy
     if: needs.policy.outputs.docs_only == 'false'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       # Headed: D3D11 WARP WebGL needs the interactive desktop; headless
       # context creation fails with "BindToCurrentSequence failed".
@@ -40,20 +41,49 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
-      - uses: dtolnay/rust-toolchain@stable
+          cache: npm
       - name: Install workspace deps
         run: npm ci
       - run: npm run version:check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - name: Ensure browser for walkthrough
+        shell: pwsh
+        run: |
+          if ((Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe") -or (Test-Path "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe")) {
+            Write-Host "Using pre-installed system Chrome"
+          } else {
+            Write-Host "System Chrome not found; installing Playwright Chromium"
+            npx playwright install chromium
+          }
       - run: node scripts/candidate-browser-check.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: browser-windows
           path: browser-evidence
+
+  windows-desktop:
+    needs: policy
+    if: needs.policy.outputs.docs_only == 'false'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-windows
+          cache-on-failure: true
+      - name: Install workspace deps
+        run: npm ci
+      - run: npm run build
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml
       - name: Build NSIS installer
         # Same config path as the release job (tauri.conf.json bundle targets).
@@ -171,9 +201,18 @@ jobs:
           if ($actual -ne $expected) { Write-Host "::error::installed version $actual != tree version $expected"; exit 1 }
 
           Start-Process -FilePath $exe
-          Start-Sleep -Seconds 15
-          $proc = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $proc) { Write-Host "::error::PathBlender process not running 15s after launch"; exit 1 }
+          $proc = $null
+          $deadline = (Get-Date).AddSeconds(20)
+          while ((Get-Date) -lt $deadline) {
+            $cand = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cand) {
+              $cand.Refresh()
+              if ($cand.MainWindowTitle) { $proc = $cand; break }
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $proc) { $proc = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $proc) { Write-Host "::error::PathBlender process not running after launch"; exit 1 }
           $proc.Refresh()
           if (-not $proc.MainWindowTitle) { Write-Host "::error::PathBlender running but has no main window"; exit 1 }
           Write-Host "Window title: '$($proc.MainWindowTitle)'"
@@ -301,15 +340,15 @@ jobs:
           path: preferences-candidate.png
           if-no-files-found: error
       - name: Build offline NSIS installer
-        # Beta-gate the second Windows artifact too: the overlay build embeds
-        # the WebView2 Evergreen Standalone Installer. A bash step's exports
-        # do not survive the step, so the throwaway key is re-read here.
+        # Beta-gate the second Windows artifact too: the overlay packages the
+        # already-compiled binary with the WebView2 Evergreen Standalone
+        # Installer via `tauri bundle`, avoiding a duplicate frontend+Rust build.
         shell: bash
         run: |
           cd packages/desktop
           export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/smoke-updater.key")"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-          npx tauri build --config src-tauri/tauri.windows-offline.conf.json --bundles nsis
+          npx tauri bundle --config src-tauri/tauri.windows-offline.conf.json --bundles nsis
       - name: Assert offline artifact size
         # An "offline" build below 100 MiB means the overlay was not applied —
         # the exe is just another online installer. Stage it under the pinned
@@ -386,9 +425,18 @@ jobs:
           if ($actual -ne $expected) { Write-Host "::error::installed version $actual != tree version $expected"; exit 1 }
 
           Start-Process -FilePath $exe
-          Start-Sleep -Seconds 15
-          $proc = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $proc) { Write-Host "::error::PathBlender process not running 15s after launch"; exit 1 }
+          $proc = $null
+          $deadline = (Get-Date).AddSeconds(20)
+          while ((Get-Date) -lt $deadline) {
+            $cand = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cand) {
+              $cand.Refresh()
+              if ($cand.MainWindowTitle) { $proc = $cand; break }
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $proc) { $proc = Get-Process -Name "pathblender-desktop" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          if (-not $proc) { Write-Host "::error::PathBlender process not running after offline launch"; exit 1 }
           $proc.Refresh()
           if (-not $proc.MainWindowTitle) { Write-Host "::error::PathBlender running but has no main window"; exit 1 }
           Write-Host "Window title: '$($proc.MainWindowTitle)'"
@@ -447,31 +495,57 @@ jobs:
             packages/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig
           if-no-files-found: error
 
-  macos:
+  macos-web:
     needs: policy
     if: needs.policy.outputs.docs_only == 'false'
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 23
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          cache: npm
       - run: npm ci
       - run: npm run version:check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - name: Ensure browser for walkthrough
+        run: |
+          if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+            echo "Using pre-installed system Chrome"
+          else
+            npx playwright install chromium
+          fi
       - run: node scripts/candidate-browser-check.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: browser-macos
           path: browser-evidence
+
+  macos-desktop:
+    needs: policy
+    if: needs.policy.outputs.docs_only == 'false'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-macos
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm run build
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml
       - name: Build and seal Universal DMG with a disposable verification key
         shell: bash
@@ -494,11 +568,11 @@ jobs:
           path: candidate-macos.png
           if-no-files-found: error
 
-  linux:
+  linux-web:
     needs: policy
     if: needs.policy.outputs.docs_only == 'false'
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       # Headed under xvfb-run: Mesa llvmpipe WebGL needs an X display;
       # headless context creation fails with "BindToCurrentSequence failed".
@@ -508,17 +582,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install build and runtime verification tools
+          cache: npm
+      - name: Install virtual display for browser verification
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm rpm2cpio cpio xvfb xdotool imagemagick openbox dbus-x11
+          sudo apt-get install -y xvfb xauth
       - run: npm ci
       - run: npm run version:check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - name: Ensure browser for walkthrough
+        run: |
+          if command -v google-chrome >/dev/null 2>&1; then
+            echo "Using pre-installed system Chrome ($(google-chrome --version))"
+          else
+            npx playwright install --with-deps chromium
+          fi
       # Headed under Xvfb (WALK_HEADFUL=1): the --use-angle=gl backend needs
       # an X display; headless would fall back to SwiftShader, whose GL
       # teardown freezes every navigation for 20 s+ (2026-11-05).
@@ -528,6 +608,35 @@ jobs:
         with:
           name: browser-linux
           path: browser-evidence
+
+  linux-desktop:
+    needs: policy
+    if: needs.policy.outputs.docs_only == 'false'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-linux
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri
+          key: tauri-linux-tools-${{ hashFiles('package-lock.json') }}
+          restore-keys: tauri-linux-tools-
+      - name: Install build and runtime verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf rpm rpm2cpio cpio xvfb xdotool imagemagick openbox dbus-x11
+      - run: npm ci
+      - run: npm run build
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml
       - name: Build all Linux packages with a disposable verification key
         run: |
@@ -544,9 +653,10 @@ jobs:
           name: beta-verify-linux
           path: candidate-linux-*
           if-no-files-found: error
+
   gate:
     name: Beta gate
-    needs: [policy, macos, windows, linux]
+    needs: [policy, macos-web, macos-desktop, windows-web, windows-desktop, linux-web, linux-desktop]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -554,13 +664,20 @@ jobs:
         env:
           POLICY: ${{ needs.policy.result }}
           DOCS_ONLY: ${{ needs.policy.outputs.docs_only }}
-          MACOS: ${{ needs.macos.result }}
-          WINDOWS: ${{ needs.windows.result }}
-          LINUX: ${{ needs.linux.result }}
+          MACOS_WEB: ${{ needs.macos-web.result }}
+          MACOS_DESKTOP: ${{ needs.macos-desktop.result }}
+          WINDOWS_WEB: ${{ needs.windows-web.result }}
+          WINDOWS_DESKTOP: ${{ needs.windows-desktop.result }}
+          LINUX_WEB: ${{ needs.linux-web.result }}
+          LINUX_DESKTOP: ${{ needs.linux-desktop.result }}
         run: |
           test "$POLICY" = success
           if [ "$DOCS_ONLY" = true ]; then
-            test "$MACOS" = skipped && test "$WINDOWS" = skipped && test "$LINUX" = skipped
+            test "$MACOS_WEB" = skipped && test "$MACOS_DESKTOP" = skipped \
+              && test "$WINDOWS_WEB" = skipped && test "$WINDOWS_DESKTOP" = skipped \
+              && test "$LINUX_WEB" = skipped && test "$LINUX_DESKTOP" = skipped
           else
-            test "$MACOS" = success && test "$WINDOWS" = success && test "$LINUX" = success
+            test "$MACOS_WEB" = success && test "$MACOS_DESKTOP" = success \
+              && test "$WINDOWS_WEB" = success && test "$WINDOWS_DESKTOP" = success \
+              && test "$LINUX_WEB" = success && test "$LINUX_DESKTOP" = success
           fi

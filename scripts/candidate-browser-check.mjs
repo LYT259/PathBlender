@@ -30,8 +30,21 @@ try {
     await setTimeout(500);
   }
   if (!ready) throw new Error('Preview server did not become ready');
-  await run('scripts/browser-walkthrough.mjs');
-  await run('scripts/keyboard-walkthrough.mjs');
+  // Headless runs (macOS CI / local headless) have isolated browser windows and
+  // can execute pointer + keyboard walkthroughs concurrently; headful runs
+  // share a single desktop/Xvfb focus surface and stay sequential to avoid
+  // focus-stealing flakes unless WALK_PARALLEL=1 is set explicitly.
+  const runParallel = process.env.WALK_PARALLEL === '1'
+    || (process.env.WALK_PARALLEL !== '0' && process.env.WALK_HEADFUL !== '1');
+  if (runParallel) {
+    await Promise.all([
+      run('scripts/browser-walkthrough.mjs'),
+      run('scripts/keyboard-walkthrough.mjs'),
+    ]);
+  } else {
+    await run('scripts/browser-walkthrough.mjs');
+    await run('scripts/keyboard-walkthrough.mjs');
+  }
 } finally {
   server.kill();
 }

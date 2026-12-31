@@ -60,15 +60,18 @@ describe('passive ViewCube underside', () => {
     const appearance = createViewcubeAppearance(['L', 'R', 'T', 'B', 'K', 'F'], () => theme);
     try {
       for (const x of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
-        appearance.setHover([0, 1, 0]);
+        expect(appearance.setHover([0, 1, 0])).toBe(true);
+        expect(appearance.setHover([0, 1, 0])).toBe(false);
         expect(appearance.getHover()).toEqual([0, 1, 0]);
-        appearance.setHover([x, -1, z]);
+        expect(appearance.setHover([x, -1, z])).toBe(true);
+        expect(appearance.setHover([x, -1, z])).toBe(false);
         expect(appearance.getHover()).toBeNull();
         expect(contexts[3]!.paints).toEqual(plainBottom);
       }
       theme = '#181617';
       appearance.retint();
-      appearance.setLabels(['左', '右', '上', '下', '后', '前']);
+      expect(appearance.setLabels(['左', '右', '上', '下', '后', '前'])).toBe(true);
+      expect(appearance.setLabels(['左', '右', '上', '下', '后', '前'])).toBe(false);
       expect(contexts[3]!.paints).toEqual(plainBottom);
       expect(contexts[2]!.paints.some(p => p[0] === 'label' && p[1] === '上')).toBe(true);
     } finally {

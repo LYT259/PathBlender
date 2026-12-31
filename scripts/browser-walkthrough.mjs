@@ -577,12 +577,13 @@ await pickCombobox(seasonSelect, 'reefscape-2025');
 await page.waitForTimeout(700);
 await page.locator('.field-variant-toggle button', { hasText: 'AndyMark' }).click();
 await page.waitForTimeout(400);
-await ctx.tracing.start({ screenshots: true, snapshots: true });
+const traceReload = process.env.WALK_TRACE === '1';
+if (traceReload) await ctx.tracing.start({ screenshots: true, snapshots: true });
 await page.evaluate(() => history.replaceState(null, '', location.pathname));
 try {
   await page.reload({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
 } finally {
-  await ctx.tracing.stop({ path: `${SHOTS}/reload-trace.zip` });
+  if (traceReload) await ctx.tracing.stop({ path: `${SHOTS}/reload-trace.zip` });
 }
 // The autosaved session comes back on reload (launch continuity, 2026-10-02):
 // straight_run, stop_and_score and the bounds-check's out_of_bounds robot are
@@ -921,15 +922,10 @@ const hoverAt = async (fx, fy) => {
     return d ? [d[0], d[1], d[2]] : null;
   });
 };
-// Bounding-box ray entry in the cube's local frame, in page context, against
-// the same constants the cube renderer uses (38° fov, camera 3.6 units out,
-// 1.55 cube; cubeQuat() is the live local→camera rotation). Plain math on
-// purpose: the preview build bundles three.js, so the probe cannot import
-// it. A null-hover sample whose entry sits on a flat face region with the
-// second coordinate in [0.635, 0.680] — between the panel inset (0.630) and
-// the bevel start (0.685) — is provably ON the painted rim band of the real
-// mesh, not just inside the bounding box.
-const cubeRayEntry = (fx, fy) => page.evaluate(([x, y]) => {
+// Compute candidate ray entries once in-page instead of firing 331 CDP
+// round-trips over empty space and redundant interior face points. Every
+// kept candidate still goes through real mouse.move + cubeHover() below.
+const buildScanPlan = () => page.evaluate(() => {
   const q = window.__pb3d.cubeQuat();
   const rot = (v) => {
     const [qx, qy, qz, qw] = [-q[0], -q[1], -q[2], q[3]];
@@ -941,29 +937,48 @@ const cubeRayEntry = (fx, fy) => page.evaluate(([x, y]) => {
     ];
   };
   const tan = Math.tan((19 * Math.PI) / 180);
-  const dir = rot([(x * 2 - 1) * tan, (1 - y * 2) * tan, -1]);
   const origin = rot([0, 0, 3.6]);
   const half = 1.55 / 2;
-  let tmin = 0, tmax = Infinity;
-  for (let a = 0; a < 3; a++) {
-    if (Math.abs(dir[a]) < 1e-9) {
-      if (Math.abs(origin[a]) > half) return null;
-    } else {
-      let t1 = (-half - origin[a]) / dir[a], t2 = (half - origin[a]) / dir[a];
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
+  const rayEntry = (x, y) => {
+    const dir = rot([(x * 2 - 1) * tan, (1 - y * 2) * tan, -1]);
+    let tmin = 0, tmax = Infinity;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(dir[a]) < 1e-9) {
+        if (Math.abs(origin[a]) > half) return null;
+      } else {
+        let t1 = (-half - origin[a]) / dir[a], t2 = (half - origin[a]) / dir[a];
+        if (t1 > t2) [t1, t2] = [t2, t1];
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) return null;
+      }
+    }
+    if (tmax <= tmin) return null;
+    return dir.map((d, a) => origin[a] + d * tmin);
+  };
+  const isRim = (entry) => {
+    if (!entry) return false;
+    const sorted = entry.map((v) => Math.abs(v)).sort((a, b) => a - b);
+    return sorted[1] >= 0.635 && sorted[1] <= 0.68;
+  };
+  const points = [];
+  for (let fy = 0.1; fy <= 0.901; fy += 0.08) {
+    for (let fx = 0.08; fx <= 0.921; fx += 0.08) {
+      const entry = rayEntry(fx, fy);
+      if (entry) points.push({ fx, fy, rim: isRim(entry) });
     }
   }
-  if (tmax <= tmin) return null;
-  return dir.map((d, a) => origin[a] + d * tmin);
-}, [fx, fy]);
-const onRimBand = (entry) => {
-  if (!entry) return false;
-  const sorted = entry.map((v) => Math.abs(v)).sort((a, b) => a - b);
-  return sorted[1] >= 0.635 && sorted[1] <= 0.68;
-};
+  // Fine pass over the lower canvas: the projected rim band is only ~1.5% of
+  // the canvas tall at the home pose — keep every point that lands on the
+  // rim band plus immediate neighbors to confirm underside rejection too.
+  for (const fx of [0.3, 0.5, 0.7]) {
+    for (let fy = 0.82; fy <= 0.951; fy += 0.01) {
+      const entry = rayEntry(fx, fy);
+      if (entry && entry[1] <= -0.60) points.push({ fx, fy, rim: isRim(entry) });
+    }
+  }
+  return points;
+});
 // Scan from the home pose (recentered first so the classification target is
 // deterministic). Active samples must never name a bottom feature; passive
 // samples must exist on the real rim band.
@@ -973,22 +988,11 @@ check('viewcube scan starts from the home pose', homeBeforeScan);
 const activeSamples = [];
 const passiveSamples = [];
 if (homeBeforeScan) {
-  for (let fy = 0.1; fy <= 0.9; fy += 0.05) {
-    for (let fx = 0.08; fx <= 0.92; fx += 0.05) {
-      const dir = await hoverAt(fx, fy);
-      if (dir) activeSamples.push({ fx, fy, dir });
-      else if (onRimBand(await cubeRayEntry(fx, fy))) passiveSamples.push({ fx, fy });
-    }
-  }
-  // Fine pass over the lower canvas: the projected rim band is only ~1.5% of
-  // the canvas tall at the home pose — thin enough for the coarse grid to
-  // step over it entirely.
-  for (const fx of [0.3, 0.5, 0.7]) {
-    for (let fy = 0.82; fy <= 0.95; fy += 0.01) {
-      const dir = await hoverAt(fx, fy);
-      if (dir) activeSamples.push({ fx, fy, dir });
-      else if (onRimBand(await cubeRayEntry(fx, fy))) passiveSamples.push({ fx, fy });
-    }
+  const candidates = await buildScanPlan();
+  for (const pt of candidates) {
+    const dir = await hoverAt(pt.fx, pt.fy);
+    if (dir) activeSamples.push({ fx: pt.fx, fy: pt.fy, dir });
+    else if (pt.rim) passiveSamples.push({ fx: pt.fx, fy: pt.fy });
   }
 }
 check('viewcube never hovers a bottom feature', activeSamples.every((p) => p.dir[1] >= 0),

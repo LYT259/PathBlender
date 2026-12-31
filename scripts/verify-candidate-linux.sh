@@ -8,7 +8,24 @@ pgrep -x openbox > /dev/null
 smoke() {
   local label="$1"; shift
   "$@" > "candidate-linux-$label.log" 2>&1 &
-  sleep 15
+  local ready=0 mean=0 std=0
+  for _ in $(seq 1 25); do
+    if pgrep -f pathblender-desktop > /dev/null && xdotool search --onlyvisible --name PathBlender > /dev/null 2>&1; then
+      import -window root "candidate-linux-$label.png" 2>/dev/null || true
+      if [ -s "candidate-linux-$label.png" ] && [ "$(identify -format '%wx%h' "candidate-linux-$label.png" 2>/dev/null)" = 1600x900 ]; then
+        read -r mean std < <(convert "candidate-linux-$label.png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
+        if [ "${mean:-0}" -gt 1 ] && [ "${std:-0}" -gt 1 ]; then
+          ready=1
+          break
+        fi
+      fi
+    fi
+    sleep 1
+  done
+  test "$ready" = 1
+  # Brief settle after first non-black frame so WebKitGTK finishes initial paint
+  # and stays alive before we capture the final artifact screenshot.
+  sleep 2
   pgrep -f pathblender-desktop > /dev/null
   xdotool search --onlyvisible --name PathBlender > /dev/null
   import -window root "candidate-linux-$label.png"
@@ -16,7 +33,10 @@ smoke() {
   read -r mean std < <(convert "candidate-linux-$label.png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info:)
   test "$mean" -gt 1 && test "$std" -gt 1
   pkill -f pathblender-desktop
-  sleep 3
+  for _ in $(seq 1 10); do
+    pgrep -f pathblender-desktop > /dev/null || break
+    sleep 0.5
+  done
 }
 # Fresh disposable runner: actually install the DEB and run the installed binary.
 set -- "$B"/deb/*.deb

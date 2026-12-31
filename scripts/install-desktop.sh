@@ -80,7 +80,11 @@ if (( NO_BUILD == 0 )); then
   # this machine (bails with a bogus ENOSPC while hdiutil works fine), and its
   # dmg wrapped the pre-seal app anyway — we regenerate the dmg ourselves below.
   # The updater artifacts (tar.gz + sig) still come out of the app bundle.
-  (cd packages/desktop && npx tauri build --bundles app)
+  # Cap local Cargo parallelism + lower scheduling priority unless explicitly
+  # overridden (PB_CARGO_JOBS / CARGO_BUILD_JOBS), preventing full-core thermal
+  # spikes on developer laptops while keeping CI unaffected.
+  LOCAL_CARGO_JOBS="${PB_CARGO_JOBS:-${CARGO_BUILD_JOBS:-6}}"
+  (cd packages/desktop && CARGO_BUILD_JOBS="$LOCAL_CARGO_JOBS" nice -n 10 npx tauri build --bundles app)
 fi
 
 BUNDLE=packages/desktop/src-tauri/target/release/bundle/macos/PathBlender.app

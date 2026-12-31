@@ -27,10 +27,10 @@ permissions:
   contents: write
 
 jobs:
-  # Quality gate before any artifact is built: releases fire automatically
-  # (beta-channel pre-releases on batched beta.N tags), so the workflow itself
-  # must never package a tree that fails the repo's own checks — same gate
-  # deploy.yml runs before a Pages deploy.
+  # Quality gate (runs in parallel with platform builds; publish waits for all four):
+  # releases fire automatically (beta-channel pre-releases on batched beta.N tags),
+  # so the workflow itself must never publish a tree that fails the repo's own
+  # checks — same gate deploy.yml runs before a Pages deploy.
   checks:
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
@@ -59,7 +59,7 @@ jobs:
           fi
 
   build-macos:
-    needs: [checks]
+    if: github.event.repository.private == false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,9 +68,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-macos
+          cache-on-failure: true
       - name: Install workspace deps
         run: npm ci
       - name: Build signed desktop bundle
@@ -105,7 +111,7 @@ jobs:
           path: release/
 
   build-windows:
-    needs: [checks]
+    if: github.event.repository.private == false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +120,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-windows
+          cache-on-failure: true
       - name: Install workspace deps
         run: npm ci
       - name: Build NSIS installer
@@ -131,15 +143,15 @@ jobs:
           cp packages/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe.sig release/
       - name: Build offline NSIS installer
         # Second Windows artifact embeds the WebView2 Evergreen Standalone
-        # Installer (~127 MB, downloaded from Microsoft at build time). It
-        # overwrites bundle/nsis, which is safe because the online pair is
-        # already staged in release/; the updater feed keeps pointing at the
-        # online exe.
+        # Installer (~127 MB, downloaded from Microsoft at build time). Using
+        # `tauri bundle` reuses the compiled binary & web dist without
+        # rebuilding Rust or shifting the sw.js cache timestamp; the online pair
+        # is already staged in release/.
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
-        run: cd packages/desktop && npx tauri build --config src-tauri/tauri.windows-offline.conf.json --bundles nsis
+        run: cd packages/desktop && npx tauri bundle --config src-tauri/tauri.windows-offline.conf.json --bundles nsis
       - name: Stage offline installer
         # No `|| true`: a release without the offline artifact must fail loudly.
         shell: bash
@@ -157,7 +169,7 @@ jobs:
           path: release/
 
   build-linux:
-    needs: [checks]
+    if: github.event.repository.private == false
     # Build against the oldest supported glibc/WebKitGTK 4.1 base.
     runs-on: ubuntu-22.04
     steps:
@@ -167,7 +179,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop/src-tauri -> target
+          shared-key: desktop-tauri-linux
+          cache-on-failure: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri
+          key: tauri-linux-tools-${{ hashFiles('package-lock.json') }}
+          restore-keys: tauri-linux-tools-
       - name: Install Linux bundle prerequisites
         run: |
           sudo apt-get update
@@ -189,7 +212,7 @@ jobs:
           path: release/
 
   publish:
-    needs: [build-macos, build-windows, build-linux]
+    needs: [checks, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -200,6 +223,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 23
+          cache: npm
       - run: npm ci
       - name: Gather and validate every platform artifact
         run: node scripts/prepare-release-artifacts.mjs "${RELEASE_TAG#v}" artifacts bundle release

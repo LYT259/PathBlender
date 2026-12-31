@@ -15,10 +15,10 @@
  * the same trick the 2026-10-02 suite used for the LAN address.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { parsePushLines, rangeToPosNeg } from '../../../scripts/pre-push-check.mjs';
 
 const SCRIPT = resolve(__dirname, '../../../scripts/pre-push-check.mjs');
@@ -64,13 +64,30 @@ interface Repo {
   clean(): void;
 }
 
+let baseTemplateDir: string | null = null;
+function getBaseTemplateDir(): string {
+  if (!baseTemplateDir) {
+    baseTemplateDir = mkdtempSync(join(tmpdir(), 'pb-prepush-tpl-'));
+    const g = (...args: string[]) =>
+      execFileSync('git', args, { cwd: baseTemplateDir!, encoding: 'utf8', env: GITENV }).trim();
+    g('init', '-q');
+    g('config', 'user.email', SELF_EMAIL);
+    g('config', 'user.name', SELF_NAME);
+  }
+  return baseTemplateDir;
+}
+afterAll(() => {
+  if (baseTemplateDir) {
+    rmSync(baseTemplateDir, { recursive: true, force: true });
+    baseTemplateDir = null;
+  }
+});
+
 function makeRepo(withRules = true, withScripts = false): Repo {
   const dir = mkdtempSync(join(tmpdir(), 'pb-prepush-'));
+  cpSync(getBaseTemplateDir(), dir, { recursive: true });
   const g = (...args: string[]) =>
     execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: GITENV }).trim();
-  g('init', '-q');
-  g('config', 'user.email', SELF_EMAIL);
-  g('config', 'user.name', SELF_NAME);
   if (withRules) {
     mkdirSync(join(dir, '.git', 'info'), { recursive: true });
     writeFileSync(join(dir, '.git', 'info', 'pathblender-privacy-rules'), RULES + '\n');

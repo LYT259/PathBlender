@@ -246,19 +246,21 @@ export function createViewcubeAppearance(labels: readonly string[], token: Token
   redraw();
   return {
     mesh: new THREE.Mesh(geometry, faces.map(face => face.material)),
-    setHover(direction: CubeDirection | null) {
+    setHover(direction: CubeDirection | null): boolean {
       if (direction && direction[1] < 0) direction = null;
       const key = direction?.join(',') ?? '';
-      if (key === hoverKey) return;
+      if (key === hoverKey) return false;
       hoverKey = key;
       hovered = direction;
       redraw();
+      return true;
     },
     /** Locale switch: repaint with new labels, keeping the current hover. */
-    setLabels(next: readonly string[]) {
-      if (next.length === faces.length && next.every((label, i) => label === faces[i]?.label)) return;
+    setLabels(next: readonly string[]): boolean {
+      if (next.length === faces.length && next.every((label, i) => label === faces[i]?.label)) return false;
       faces.forEach((face, i) => { face.label = next[i] ?? ''; });
       redraw();
+      return true;
     },
     getHover: () => hovered,
     retint: redraw,

@@ -15,7 +15,18 @@ EXE=$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist")
 lipo "$APP/Contents/MacOS/$EXE" -verify_arch arm64
 lipo "$APP/Contents/MacOS/$EXE" -verify_arch x86_64
 open "$APP"
-sleep 20
+READY=0
+for _ in $(seq 1 20); do
+  if pgrep -f "$APP/Contents/MacOS/$EXE" > /dev/null; then
+    READY=1
+    break
+  fi
+  sleep 1
+done
+test "$READY" = 1
+# Give WebKit/window server a brief settle window to paint before capture,
+# then re-assert the process stayed alive.
+sleep 4
 pgrep -f "$APP/Contents/MacOS/$EXE" > /dev/null
 screencapture -x "$PWD/candidate-macos.png"
 pkill -f "$APP/Contents/MacOS/$EXE"
