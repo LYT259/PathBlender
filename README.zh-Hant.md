@@ -71,7 +71,7 @@ PathBlender 補上這個空缺：
 - **Windows**（x86_64）——從發布頁下載 NSIS 安裝包 `*_x64-setup.exe`（線上）或 `*_x64-offline-setup.exe`（離線版，內嵌 WebView2；僅 Beta 版本）並執行。
 - **Linux**（x86_64）——從發布頁下載 DEB / AppImage / RPM 套件（終端機安裝示例見使用指南）。應用內更新走 AppImage；DEB/RPM 使用者下載新套件覆蓋安裝即可更新。
 - 更新：選單 **PathBlender → 檢查更新…**（Beta 版先在 **偏好設定 → 更新** 開啟 Beta 通道）。發布頁上的其它檔案（`.tar.gz`、`.sig`、`.json`）是更新器內部檔案，無需下載。
-- **網頁版**（執行 Beta 程式碼：與桌面版相同的匯入——單一檔案或整個資料夾——加上回放、檢查與規劃對日誌對照；可開啟已儲存的工作階段，但不能儲存或匯出任何東西）——官方網站 [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/)，另提供備用鏡像 [pathblender.pages.dev](https://pathblender.pages.dev)。
+- **網頁版**（執行 Beta 程式碼：與桌面版相同的匯入——單一檔案或整個資料夾——加上回放、檢查與規劃對日誌對照；可開啟已儲存的工作階段，但不能儲存或匯出任何東西）——官方網站 [lyt259.github.io/PathBlender](https://lyt259.github.io/PathBlender/)，另提供備用鏡像 [pathblender-web.pages.dev](https://pathblender-web.pages.dev)。
 
 ## 隱私
 

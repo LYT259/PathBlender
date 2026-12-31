@@ -135,7 +135,7 @@ See the [user guide](docs/user-guide.en.md) for installation and update details.
 The [web app](https://lyt259.github.io/PathBlender/) supports file and folder
 imports, playback, checks and plan-vs-log comparison. It can open saved
 sessions but cannot save or export anything.
-A [backup mirror](https://pathblender.pages.dev) is also available.
+A [backup mirror](https://pathblender-web.pages.dev) is also available.
 
 ## Privacy
 

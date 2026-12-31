@@ -74,7 +74,7 @@ Choreo `.traj` 与 `.ghostauto` 没有徽标：采样按导出原样回放。
 
 桌面版提供会话保存、GIF 回放和方案包导出。Linux 的应用内更新使用 AppImage；DEB／RPM 用户安装新版软件包。安装与更新细节见[使用指南](docs/user-guide.zh.md)。
 
-[网页版](https://lyt259.github.io/PathBlender/)支持文件与文件夹导入、回放、检查和规划与日志对照。它可以打开已保存的会话，但不能保存或导出任何东西；另有[备用镜像](https://pathblender.pages.dev)。
+[网页版](https://lyt259.github.io/PathBlender/)支持文件与文件夹导入、回放、检查和规划与日志对照。它可以打开已保存的会话，但不能保存或导出任何东西；另有[备用镜像](https://pathblender-web.pages.dev)。
 
 ## 隐私
 

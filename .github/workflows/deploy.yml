@@ -108,8 +108,8 @@ jobs:
         if: env.CF_TOKEN_SET == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: 3ead0c685117a2d82b3bded63ccf47d9
-        run: npx --yes wrangler@4.147.0 pages deploy viewer-dist --project-name=pathblender --branch=stable
+          CLOUDFLARE_ACCOUNT_ID: 4e0ccd3aa96796ce80153e6741f1bb8b
+        run: npx --yes wrangler@4.147.0 pages deploy viewer-dist --project-name=pathblender-web --branch=stable
   verify:
     needs: [build, deploy, deploy-cloudflare]
     if: always() && github.event.repository.private == false
@@ -168,7 +168,7 @@ jobs:
           }
           check_site "https://lyt259.github.io/PathBlender/sw.js" "github-pages"
           if [ "$CHECK_CLOUDFLARE" = "true" ]; then
-            check_site "https://pathblender.pages.dev/sw.js" "cloudflare-pages"
+            check_site "https://pathblender-web.pages.dev/sw.js" "cloudflare-pages"
           else
             echo "::warning::CLOUDFLARE_API_TOKEN not configured; Cloudflare mirror not verified this run."
           fi
