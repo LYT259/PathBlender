@@ -1,16 +1,19 @@
 /**
- * Web menu bar (2026-10-06): the browser has no native menu, so the shared
- * menu spec (menu-spec.ts) renders as a DOM menubar — File | Edit | View |
- * Playback | Help (the macOS-only app/Window sections are dropped upstream).
- * The desktop build keeps its native menu and never mounts this component.
+ * Menu UI components:
+ * - `ToolbarMenu`: compact dropdown popover button mounted in the workspace /
+ *   welcome toolbar on hosts without a global OS menu bar (Web, Windows
+ *   desktop, Linux desktop), exposing File/Session/Export/Utility actions
+ *   without spending a 28px full-width top menu strip.
+ * - `MenuBar`: retained standalone accessible menubar component for unit/i18n
+ *   coverage and shared menu-panel item rendering (`MenuItems`).
  *
- * One level of submenus (season / construction / artwork / speed / range)
- * matches the spec tree; ids dispatch through the same onCommand the native
- * `pb-menu-*` events use, so both hosts share the exact action table.
+ * Both dispatch the exact same command ids as `menu-spec.ts` / desktop
+ * `pb-menu-*` events.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { MenuEntry, MenuSection } from '../menu-spec';
+import { Icon } from './Icon';
 import './MenuBar.css';
 
 interface MenuBarProps {
@@ -18,9 +21,148 @@ interface MenuBarProps {
   onCommand: (id: string) => void;
 }
 
+interface ToolbarMenuProps {
+  label: string;
+  items: MenuEntry[];
+  onCommand: (id: string) => void;
+  /** Compact icon-only trigger (Welcome screen top-right) vs labeled `File ⌄` button (Workspace). */
+  compact?: boolean;
+  /** Anchor side of the dropdown popover (logical start or end). */
+  align?: 'start' | 'end';
+}
+
 /** Focusable menu-item buttons inside the open panel, in render order. */
 function itemButtons(root: ParentNode): HTMLButtonElement[] {
   return Array.from(root.querySelectorAll<HTMLButtonElement>('.menu-item:not(:disabled)'));
+}
+
+/** Format a muda-style accelerator ("CmdOrCtrl+S") for display on the current OS. */
+function formatAccelerator(accelerator: string | undefined): string {
+  if (!accelerator) return '';
+  const isMac = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
+  return accelerator
+    .replaceAll('Shift+CmdOrCtrl+', isMac ? '⇧⌘' : 'Ctrl+Shift+')
+    .replaceAll('CmdOrCtrl+', isMac ? '⌘' : 'Ctrl+');
+}
+
+export function ToolbarMenu({ label, items, onCommand, compact = false, align = 'start' }: ToolbarMenuProps) {
+  const [open, setOpen] = useState(false);
+  const [openSubId, setOpenSubId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setOpenSubId(null);
+      }
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        setOpenSubId(null);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  const closeAll = (restoreFocus = false) => {
+    setOpen(false);
+    setOpenSubId(null);
+    if (restoreFocus) triggerRef.current?.focus();
+  };
+
+  const runItem = (entry: MenuEntry) => {
+    if (entry.enabled === false || !entry.id) return;
+    onCommand(entry.id);
+    closeAll(false);
+  };
+
+  const onTriggerKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+        requestAnimationFrame(() => {
+          const list = panelRef.current ? itemButtons(panelRef.current) : [];
+          (e.key === 'ArrowUp' ? list.at(-1) : list[0])?.focus();
+        });
+      } else if (panelRef.current) {
+        const list = itemButtons(panelRef.current);
+        (e.key === 'ArrowUp' ? list.at(-1) : list[0])?.focus();
+      }
+    }
+  };
+
+  const onPanelKeyDown = (e: React.KeyboardEvent) => {
+    const list = itemButtons(e.currentTarget as HTMLElement);
+    if (list.length === 0) return;
+    const at = list.indexOf(e.target as HTMLButtonElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      list[(at + step + list.length) % list.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      list[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      list[list.length - 1]?.focus();
+    } else if (e.key === 'Tab') {
+      closeAll(false);
+    }
+  };
+
+  return (
+    <div className="toolbar-menu-wrap" ref={wrapRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={compact ? 'tool-btn square toolbar-menu-trigger' : 'btn toolbar-menu-trigger'}
+        data-testid="toolbar-file-menu"
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => { setOpen((prev) => !prev); setOpenSubId(null); }}
+        onKeyDown={onTriggerKeyDown}
+      >
+        {compact ? (
+          <Icon name="more-horizontal" size={18} />
+        ) : (
+          <>
+            <span>{label}</span>
+            <Icon name="chevron-down" size={14} />
+          </>
+        )}
+      </button>
+      {open && (
+        <div
+          ref={panelRef}
+          id={menuId}
+          className={`menu-panel toolbar-menu-panel${align === 'end' ? ' align-end' : ''}`}
+          role="menu"
+          aria-label={label}
+          onKeyDown={onPanelKeyDown}
+        >
+          <MenuItems items={items} openSubId={openSubId} setOpenSubId={setOpenSubId} runItem={runItem} showShortcuts />
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function MenuBar({ menus, onCommand }: MenuBarProps) {
@@ -130,9 +272,10 @@ interface ItemsProps {
   openSubId: string | null;
   setOpenSubId: (id: string | null) => void;
   runItem: (entry: MenuEntry) => void;
+  showShortcuts?: boolean;
 }
 
-function MenuItems({ items, openSubId, setOpenSubId, runItem }: ItemsProps): ReactNode {
+function MenuItems({ items, openSubId, setOpenSubId, runItem, showShortcuts = false }: ItemsProps): ReactNode {
   return (
     <>
       {items.map((entry, index) => {
@@ -158,7 +301,7 @@ function MenuItems({ items, openSubId, setOpenSubId, runItem }: ItemsProps): Rea
               </button>
               {isOpen && (
                 <div className="menu-panel menu-sub-panel" role="menu" aria-label={entry.label}>
-                  <MenuItems items={entry.items ?? []} openSubId={openSubId} setOpenSubId={setOpenSubId} runItem={runItem} />
+                  <MenuItems items={entry.items ?? []} openSubId={openSubId} setOpenSubId={setOpenSubId} runItem={runItem} showShortcuts={showShortcuts} />
                 </div>
               )}
             </div>
@@ -172,6 +315,7 @@ function MenuItems({ items, openSubId, setOpenSubId, runItem }: ItemsProps): Rea
           );
         }
         const isCheck = entry.kind === 'check';
+        const shortcut = showShortcuts ? formatAccelerator(entry.accelerator) : '';
         return (
           <button
             type="button"
@@ -184,6 +328,7 @@ function MenuItems({ items, openSubId, setOpenSubId, runItem }: ItemsProps): Rea
           >
             {isCheck && <span className={`menu-check${entry.checked ? ' on' : ''}`} aria-hidden="true">✓</span>}
             <span className="menu-item-label">{entry.label}</span>
+            {shortcut && <kbd className="menu-shortcut" dir="ltr" aria-hidden="true">{shortcut}</kbd>}
           </button>
         );
       })}

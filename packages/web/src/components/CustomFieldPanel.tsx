@@ -129,10 +129,10 @@ export function CustomFieldPanel({ open, onClose, current, currentImageUrl, onAp
   );
 
   return (
-    <Dialog title={t('customField.title')} onClose={onClose}>
+    <Dialog title={t('customField.title')} onClose={onClose} showHeader closeLabel={t('ble.close')}>
     <div className="cf-panel">
-      <h3>{t('customField.title')}</h3>
-      <button className="btn cf-file" onClick={() => fileRef.current?.click()}>{t('customField.pickImage')}</button>
+      <div>
+        <button type="button" className="btn cf-file" onClick={() => fileRef.current?.click()}>{t('customField.pickImage')}</button>
         <input
           ref={fileRef}
           type="file"
@@ -140,6 +140,7 @@ export function CustomFieldPanel({ open, onClose, current, currentImageUrl, onAp
           hidden
           onChange={(e) => pickImage(e.target.files?.[0])}
         />
+      </div>
       {imageError && <p role="alert" className="cf-error">{t('customField.imageError')}</p>}
       {pixels && (
         <div className="cf-meta">
@@ -147,7 +148,8 @@ export function CustomFieldPanel({ open, onClose, current, currentImageUrl, onAp
           {imageUrl && <img src={imageUrl} alt="" className="cf-thumb" />}
         </div>
       )}
-      <button className="btn cf-file" onClick={() => tagsRef.current?.click()}>{t('customField.tags')}</button>
+      <div>
+        <button type="button" className="btn cf-file" onClick={() => tagsRef.current?.click()}>{t('customField.tags')}</button>
         <input
           ref={tagsRef}
           type="file"
@@ -155,6 +157,7 @@ export function CustomFieldPanel({ open, onClose, current, currentImageUrl, onAp
           hidden
           onChange={(e) => void pickTags(e.target.files?.[0])}
         />
+      </div>
       {tagError !== '' && <div className="cf-error">{tagError}</div>}
       {aprilTags && (
         <div className="cf-meta">
@@ -167,12 +170,12 @@ export function CustomFieldPanel({ open, onClose, current, currentImageUrl, onAp
       {num(t('customField.width'), 'widthM')}
       <p className="cf-note">{t('customField.note')}</p>
       {!validSize && <p role="alert" className="cf-error">{t('customField.invalidSize')}</p>}
-      <div className="cf-actions">
-        <button className="btn accent" onClick={apply} disabled={!pixels || !validSize}>
-          {t('customField.apply')}
-        </button>
-        <button className="btn small" onClick={onClose}>
+      <div className="cf-actions dialog-actions">
+        <button type="button" className="btn" onClick={onClose}>
           {t('customField.cancel')}
+        </button>
+        <button type="button" className="btn accent" onClick={apply} disabled={!pixels || !validSize}>
+          {t('customField.apply')}
         </button>
       </div>
       <input type="hidden" data-field-id={CUSTOM_FIELD_ID} />

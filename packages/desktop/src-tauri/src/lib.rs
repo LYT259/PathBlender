@@ -1,14 +1,17 @@
 /// PathBlender desktop shell — minimal static host (report v1.6 §7.1).
 /// No sidecars, no backend, no telemetry. The only native behavior:
-/// a native menu rebuilt from the web's menu spec (`set_menu` — the web
-/// owns the labels in every UI language; PathBlender | File | Edit | View |
-/// Playback | Window | Help), a native import dialog, native save dialogs,
-/// a preferences window on ?window=prefs, region-scoped native window dragging,
-/// and the HOOT import's owlet EULA/download/convert commands (hoot.rs).
+/// a macOS-only global native menu rebuilt from the web's menu spec
+/// (`set_menu` — the web owns the labels in every UI language; PathBlender |
+/// File | Edit | View | Playback | Window | Help; Windows and Linux omit
+/// in-window native Win32/GTK menu bars and use the in-app toolbar menu),
+/// a native import dialog, native save dialogs, a preferences window on
+/// ?window=prefs, region-scoped native window dragging, and the HOOT import's
+/// owlet EULA/download/convert commands (hoot.rs).
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use base64::Engine as _;
+#[cfg(target_os = "macos")]
 use tauri::menu::{
     CheckMenuItem, Menu, MenuBuilder, MenuItem,
     PredefinedMenuItem, Submenu, SubmenuBuilder,
@@ -178,17 +181,20 @@ async fn install_update(
 }
 
 /**
- * The native menu is rebuilt from the web's menu spec (menu-spec.ts →
- * `set_menu`): the page owns the labels (every UI language covered by its
- * dictionaries, no per-language Rust tables), the shell owns construction.
- * The wire tree mirrors the TS `MenuEntry`: roles map to predefined items,
- * `kind: check` to CheckMenuItem, `kind: submenu` recurses.
+ * On macOS, the global native menu is rebuilt from the web's menu spec
+ * (menu-spec.ts → `set_menu`): the page owns the labels (every UI language
+ * covered by its dictionaries, no per-language Rust tables), the shell owns
+ * construction. The wire tree mirrors the TS `MenuEntry`: roles map to
+ * predefined items, `kind: check` to CheckMenuItem, `kind: submenu` recurses.
+ * Windows and Linux do not attach an in-window native Win32/GTK menu bar.
  */
+#[cfg(target_os = "macos")]
 #[derive(serde::Deserialize)]
 struct MenuPayload {
     menus: Vec<MenuSectionIn>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(serde::Deserialize)]
 struct MenuSectionIn {
     label: String,
@@ -198,6 +204,7 @@ struct MenuSectionIn {
     items: Vec<MenuItemIn>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(serde::Deserialize)]
 struct MenuItemIn {
     #[serde(default)]
@@ -223,13 +230,16 @@ struct MenuItemIn {
 }
 
 /// Ids the shell handles itself and never forwards to the page.
+#[cfg(target_os = "macos")]
 const SHELL_OWNED_IDS: [&str; 2] = ["preferences", "import"];
 
 /// Native "File ▸ Import files" dialog filter (#461). Includes Choreo `.chor`
 /// robot profile files alongside every trajectory, log, and JSON settings
 /// format the import pipeline handles; saved `.pb` sessions stay on their
 /// dedicated "Open saved session" entry.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const IMPORT_FILE_FILTER_NAME: &str = "Autonomous paths & sessions";
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const IMPORT_FILE_FILTER_EXTENSIONS: [&str; 8] = [
     "traj",
     "ghostauto",
@@ -256,12 +266,14 @@ fn matches_import_dialog_extension(ext: &str) -> bool {
 /// to the classic day artwork.
 static LAST_DOCK_ICON: Mutex<(String, bool)> = Mutex::new((String::new(), false));
 
+#[cfg(target_os = "macos")]
 struct MenuState {
     /// Dispatchable ids present in the current menu — on_menu_event only
     /// forwards ids the spec actually declared.
     ids: Mutex<Vec<String>>,
 }
 
+#[cfg(target_os = "macos")]
 enum Built {
     Separator,
     Item(MenuItem<tauri::Wry>),
@@ -339,6 +351,7 @@ fn show_about_panel(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn build_entry(app: &AppHandle, e: &MenuItemIn, ids: &mut Vec<String>) -> tauri::Result<Option<Built>> {
     if e.mac_only && !cfg!(target_os = "macos") {
         return Ok(None);
@@ -400,6 +413,7 @@ fn build_entry(app: &AppHandle, e: &MenuItemIn, ids: &mut Vec<String>) -> tauri:
 
 /// Build one submenu with all its entries (the fold stays inside this
 /// function — SubmenuBuilder's Manager generic must not cross a boundary).
+#[cfg(target_os = "macos")]
 fn build_submenu(app: &AppHandle, label: &str, items: &[MenuItemIn], ids: &mut Vec<String>) -> tauri::Result<Submenu<tauri::Wry>> {
     let mut b = SubmenuBuilder::new(app, label);
     for e in items {
@@ -415,6 +429,7 @@ fn build_submenu(app: &AppHandle, label: &str, items: &[MenuItemIn], ids: &mut V
     b.build()
 }
 
+#[cfg(target_os = "macos")]
 fn build_menu_from_spec(app: &AppHandle, payload: &MenuPayload, ids: &mut Vec<String>) -> tauri::Result<Menu<tauri::Wry>> {
     let mut top = MenuBuilder::new(app);
     for section in &payload.menus {
@@ -427,11 +442,12 @@ fn build_menu_from_spec(app: &AppHandle, payload: &MenuPayload, ids: &mut Vec<St
     top.build()
 }
 
-/// Minimal fallback until the page pushes the real (localized) menu — the
-/// app menu needs About/Quit roles to stay usable during page load. About
-/// is a plain id'd item handled like the spec-built one (show_about_panel
-/// on macOS; the page's About tab elsewhere) — the predefined variant
-/// would pin the bundle icon in its panel forever.
+/// Minimal fallback until the page pushes the real (localized) macOS menu —
+/// the app menu needs About/Quit roles to stay usable during page load. About
+/// is a plain id'd item handled like the spec-built one (show_about_panel on
+/// macOS) — the predefined variant would pin the bundle icon in its panel
+/// forever.
+#[cfg(target_os = "macos")]
 fn startup_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let sub = SubmenuBuilder::new(app, "PathBlender")
         .item(&MenuItem::with_id(app, "about", "About PathBlender", true, None::<&str>)?)
@@ -673,6 +689,7 @@ fn read_open_pairs(paths: impl IntoIterator<Item = PathBuf>) -> Vec<(String, Str
 
 /// Push files into the page as a DOM CustomEvent via eval — push-only, no
 /// Tauri event listener involved, so nothing can race page load (ADR-0003).
+#[cfg(target_os = "macos")]
 fn push_open_files<R: tauri::Runtime>(app: &AppHandle<R>, pairs: &[(String, String)]) {
     if pairs.is_empty() {
         return;
@@ -692,6 +709,7 @@ fn push_open_files<R: tauri::Runtime>(app: &AppHandle<R>, pairs: &[(String, Stri
 /// Dispatch them as DOM CustomEvents via eval instead of Tauri events: the
 /// web-side `listen()` registration can silently lose the race against
 /// page load on WebKitGTK, leaving the menu dead (ADR-0003).
+#[cfg(target_os = "macos")]
 fn push_menu_event<R: tauri::Runtime>(app: &AppHandle<R>, name: &str) {
     let js = format!("window.dispatchEvent(new CustomEvent('pb-menu-{name}'))");
     if let Some(win) = app.get_webview_window("main") {
@@ -773,7 +791,7 @@ pub fn run() {
     let opened = read_open_pairs(std::env::args().skip(1).map(PathBuf::from));
     let delivered = AtomicBool::new(false);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -802,20 +820,31 @@ pub fn run() {
             ble::commands::ble_take_received_files,
             ble::commands::ble_cancel
         ])
-        .manage(MenuState {
-            ids: Mutex::new(Vec::new()),
-        })
         .manage(PendingUpdate(Mutex::new(None)))
         .manage(UpdateSessionGuard(AtomicBool::new(
             UPDATE_SESSION_DIRTY_DEFAULT,
-        )))
+        )));
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(MenuState {
+        ids: Mutex::new(Vec::new()),
+    });
+
+    let builder = builder
         .setup(|app| {
-            let menu = startup_menu(app.handle())?;
-            app.set_menu(menu)?;
+            // Only macOS installs a native OS menu bar (zero-height global bar
+            // at the top of the screen). Windows and Linux omit in-window
+            // Win32/GTK menu bars and expose session actions in the web toolbar.
             #[cfg(target_os = "macos")]
-            if let Some(win) = app.get_webview_window("main") {
-                disable_webview_scroll_bounce(&win);
+            {
+                let menu = startup_menu(app.handle())?;
+                app.set_menu(menu)?;
+                if let Some(win) = app.get_webview_window("main") {
+                    disable_webview_scroll_bounce(&win);
+                }
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
             Ok(())
         })
         .on_page_load(move |webview, payload| {
@@ -833,68 +862,63 @@ pub fn run() {
             }
             #[cfg(target_os = "windows")]
             let _ = webview.eval(WINDOWS_SERVICE_WORKER_RECOVERY);
-        })
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            match id {
-                // About panel with the current dock artwork (macOS); other
-                // platforms have no native panel — the page's About tab
-                // serves the same purpose and already follows the icon
-                // preference.
-                "about" => {
-                    #[cfg(target_os = "macos")]
+        });
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_menu_event(|app, event| {
+        let id = event.id().as_ref();
+        match id {
+            // About panel with the current dock artwork (macOS).
+            "about" => {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || show_about_panel(&handle));
+            }
+            "preferences" => open_prefs(app, false),
+            "import" => {
+                // The shell owns the picker and pushes the chosen files
+                // through the open-with channel. Blocking dialogs must run off
+                // the main thread, hence the dedicated thread.
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    if let Some(paths) = handle
+                        .dialog()
+                        .file()
+                        .add_filter(IMPORT_FILE_FILTER_NAME, &IMPORT_FILE_FILTER_EXTENSIONS)
+                        .blocking_pick_files()
                     {
-                        let handle = app.clone();
-                        let _ = app.run_on_main_thread(move || show_about_panel(&handle));
+                        let pairs =
+                            read_open_pairs(paths.into_iter().filter_map(|p| p.into_path().ok()));
+                        push_open_files(&handle, &pairs);
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    push_menu_event(app, "about");
+                });
+            }
+            // Every other id comes from the web's menu spec — forward it
+            // verbatim so the page's handler table picks it up.
+            _ => {
+                if SHELL_OWNED_IDS.contains(&id) {
+                    return;
                 }
-                "preferences" => open_prefs(app, false),
-                "import" => {
-                    // The shell owns the picker and pushes the chosen files
-                    // through the open-with channel — the web-side hidden
-                    // <input>.click() path loses the listener race on
-                    // WebKitGTK (ADR-0003). Blocking dialogs must run off
-                    // the main thread, hence the dedicated thread.
-                    let handle = app.clone();
-                    std::thread::spawn(move || {
-                        if let Some(paths) = handle
-                            .dialog()
-                            .file()
-                            .add_filter(IMPORT_FILE_FILTER_NAME, &IMPORT_FILE_FILTER_EXTENSIONS)
-                            .blocking_pick_files()
-                        {
-                            let pairs =
-                                read_open_pairs(paths.into_iter().filter_map(|p| p.into_path().ok()));
-                            push_open_files(&handle, &pairs);
-                        }
-                    });
-                }
-                // Every other id comes from the web's menu spec — forward it
-                // verbatim so the page's handler table picks it up.
-                _ => {
-                    if SHELL_OWNED_IDS.contains(&id) {
-                        return;
-                    }
-                    let known = app
-                        .state::<MenuState>()
-                        .ids
-                        .lock()
-                        .map(|ids| ids.iter().any(|i| i == id))
-                        .unwrap_or(false);
-                    if known {
-                        push_menu_event(app, id);
-                    }
+                let known = app
+                    .state::<MenuState>()
+                    .ids
+                    .lock()
+                    .map(|ids| ids.iter().any(|i| i == id))
+                    .unwrap_or(false);
+                if known {
+                    push_menu_event(app, id);
                 }
             }
-        })
+        }
+    });
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
 
-/// Rebuild the whole native menu from the web's spec. The page calls this
-/// on startup and whenever the language or any menu-visible state changes.
+/// Rebuild the whole native menu from the web's spec on macOS. The page calls
+/// this on startup and whenever the language or any menu-visible state changes.
+#[cfg(target_os = "macos")]
 #[tauri::command]
 fn set_menu(app: AppHandle, state: State<MenuState>, payload: serde_json::Value) -> Result<(), String> {
     let parsed: MenuPayload = serde_json::from_value(payload).map_err(|e| format!("bad menu spec: {e}"))?;
@@ -902,6 +926,15 @@ fn set_menu(app: AppHandle, state: State<MenuState>, payload: serde_json::Value)
     let menu = build_menu_from_spec(&app, &parsed, &mut ids).map_err(|e| e.to_string())?;
     *state.ids.lock().map_err(|e| e.to_string())? = ids;
     app.set_menu(menu).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Windows and Linux omit in-window native Win32/GTK menu bars; `set_menu`
+/// succeeds as a clean no-op if the web layer ever invokes it.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn set_menu(payload: Option<serde_json::Value>) -> Result<(), String> {
+    let _ = payload;
+    Ok(())
 }
 
 /// Native save dialog + write. WKWebView cannot run blob downloads, so the
@@ -1073,5 +1106,24 @@ mod tests {
             .expect("decode upper");
         assert_eq!(String::from_utf8(decoded_lower).unwrap(), payload_lower);
         assert_eq!(String::from_utf8(decoded_upper).unwrap(), payload_upper);
+    }
+
+    /// Native OS menu bars are macOS-only (zero-height global top-of-screen bar).
+    /// Windows and Linux omit in-window Win32/GTK menu bars, and `set_menu` is a
+    /// clean no-op off macOS.
+    #[test]
+    fn native_menu_bar_policy_is_macos_only() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!(cfg!(target_os = "macos"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(super::set_menu(None), Ok(()));
+            assert_eq!(
+                super::set_menu(Some(serde_json::json!({ "menus": [] }))),
+                Ok(())
+            );
+        }
     }
 }

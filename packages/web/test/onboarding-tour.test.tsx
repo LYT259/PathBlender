@@ -102,8 +102,8 @@ describe('onboarding tour', () => {
     await screen.findByRole('button', { name: 'Pause', exact: true });
     fireEvent.click(screen.getByRole('button', { name: 'Pause', exact: true }));
 
-    fireEvent.click(within(document.querySelector('.menu-bar')!).getByText('Help'));
-    fireEvent.click(within(document.querySelector('.menu-bar')!).getByText(en['tour.title']));
+    fireEvent.click(screen.getByTestId('toolbar-file-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: en['tour.title'] }));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: en['tour.title'] })).not.toBeNull());
     // Progress from the dismissed card survives the reopen, and the menu
     // choice is a read-me request: the card comes back expanded.

@@ -1,7 +1,7 @@
 /* HOOT import flow dialog: EULA → converter download → per-file conversion.
    Mirrors WpilogImportDialog's minimal sizing and action-row style. */
 
-.hoot-dialog {
+.prefs-modal.hoot-dialog {
   width: min(520px, calc(100vw - 32px));
 }
 
@@ -11,12 +11,24 @@
   gap: 10px;
 }
 
-.hoot-body h3 {
+.prefs-modal.hoot-dialog .hoot-body h3 {
   margin: 0;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  opacity: 0.7;
+  color: var(--fg-dim);
+}
+
+.hoot-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.hoot-body a {
+  color: var(--accent-text, #0a84ff);
 }
 
 .hoot-progress {
@@ -41,5 +53,5 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-block-start: 6px;
 }

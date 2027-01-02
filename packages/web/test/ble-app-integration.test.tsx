@@ -31,8 +31,8 @@ afterEach(() => {
 describe('web build nearby-share entry', () => {
   it('File ▸ Share nearby shows the desktop-only notice and closes with zero invokes', async () => {
     render(<App />);
-    fireEvent.click(screen.getByText('File', { selector: '.menu-top' }));
-    fireEvent.click(screen.getByText('Share nearby (Bluetooth)'));
+    fireEvent.click(screen.getByTestId('toolbar-file-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Share nearby (Bluetooth)' }));
 
     expect(await screen.findByText('Nearby share runs in the PathBlender desktop app. On the web, exchange files with a USB drive instead.')).toBeTruthy();
     // Opening reached the gate before any command: capabilities stays unsent.

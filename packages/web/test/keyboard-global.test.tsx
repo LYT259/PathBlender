@@ -133,4 +133,28 @@ describe('workspace shortcuts', () => {
     press(dialog, { key: 'e' });
     expect(composerOpen()).toBe(false);
   });
+
+  it('Ctrl+, opens Preferences, Ctrl+Shift+O triggers folder import, and Ctrl+Z / Ctrl+Y undo & redo', async () => {
+    await importTwo();
+    // Ctrl+Z undoes the import (or mirror edit); Ctrl+Y redoes it.
+    const mirror = document.querySelector('.robot-mirror-button') as HTMLButtonElement;
+    expect(mirror.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(mirror);
+    await waitFor(() => expect(mirror.getAttribute('aria-pressed')).toBe('true'));
+    press(window, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(mirror.getAttribute('aria-pressed')).toBe('false'));
+    press(window, { key: 'y', ctrlKey: true });
+    await waitFor(() => expect(mirror.getAttribute('aria-pressed')).toBe('true'));
+
+    // Ctrl+Shift+O opens the directory file input.
+    const folderInput = document.querySelector<HTMLInputElement>('input[webkitdirectory]')!;
+    let folderClicked = 0;
+    folderInput.click = () => { folderClicked += 1; };
+    press(window, { key: 'O', ctrlKey: true, shiftKey: true });
+    expect(folderClicked).toBe(1);
+
+    // Ctrl+, opens Preferences.
+    press(window, { key: ',', code: 'Comma', ctrlKey: true });
+    expect(screen.getByRole('dialog', { name: /preferences/i })).not.toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { en } from '../src/i18n/en';
-import { buildMenuSpec, menuCommandIds, menuSpecPayload, type MenuContext } from '../src/menu-spec';
+import { buildMenuSpec, buildToolbarMenuItems, menuCommandIds, menuSpecPayload, type MenuContext } from '../src/menu-spec';
 import { FIELDS } from '@pathblender/core';
 
 /** English-menu context with a populated session. */
@@ -159,5 +159,18 @@ describe('menu spec', () => {
     const save = file.items.find((e) => e.id === 'save')!;
     expect(save).toMatchObject({ accelerator: 'CmdOrCtrl+S', kind: 'item', enabled: true });
     expect(save.mac_only).toBeUndefined();
+  });
+
+  it('toolbar File menu disables save/export on empty Welcome screen and enables them once paths load', () => {
+    const empty = buildToolbarMenuItems(ctx({ robotsCount: 0, viewerOnly: false }));
+    for (const id of ['save', 'export-package', 'export-gif']) {
+      expect(empty.find((e) => e.id === id)?.enabled, id).toBe(false);
+    }
+    expect(empty.find((e) => e.id === 'share-ble')?.enabled).toBe(true);
+
+    const loaded = buildToolbarMenuItems(ctx({ robotsCount: 1, viewerOnly: false }));
+    for (const id of ['save', 'export-package', 'export-gif', 'share-ble']) {
+      expect(loaded.find((e) => e.id === id)?.enabled, id).toBe(true);
+    }
   });
 });

@@ -52,7 +52,7 @@ function dropFiles(files: File[]) {
 }
 
 function openPlaybackMenu() {
-  fireEvent.click(screen.getByText('Playback', { selector: '.menu-top' }));
+  fireEvent.click(screen.getByTestId('toolbar-file-menu'));
 }
 
 function jumpFirstIssueButton(): HTMLButtonElement {

@@ -91,8 +91,10 @@ async function openApp(options = {}) {
 {
   const { ctx, page, errors, crossOrigin } = await openApp();
 
-  const tops = page.locator('.menu-bar .menu-top');
-  check('web menu bar renders its five sections', await tops.count() === 5, `${await tops.count()} sections`);
+  check('top menu bar is absent on the web welcome screen',
+    await page.locator('.menu-bar').count() === 0 && await page.locator('.menu-top').count() === 0);
+  check('compact toolbar File menu trigger is visible on welcome',
+    await page.getByTestId('toolbar-file-menu').isVisible());
 
   check('welcome offers import + folder import + example + open session',
     await page.locator('.welcome-import').isVisible()
@@ -157,10 +159,11 @@ async function openApp(options = {}) {
     .map((el) => (el.textContent ?? el.getAttribute('aria-label') ?? '').trim().slice(0, 40)));
   check('no save/export affordance anywhere in the rendered DOM', leaks.length === 0, leaks.slice(0, 3).join(' | '));
 
-  const fileItems = await page.locator('.menu-bar .menu-top').first().textContent();
-  await page.locator('.menu-bar .menu-top').first().click();
+  const fileTrigger = page.getByTestId('toolbar-file-menu');
+  const fileLabel = (await fileTrigger.getAttribute('aria-label')) ?? (await fileTrigger.textContent());
+  await fileTrigger.click();
   const itemLabels = (await page.locator('.menu-panel .menu-item-label').allTextContents()).map((s) => s.trim());
-  check('File menu opens', itemLabels.length > 0, `${fileItems?.trim()}: ${itemLabels.join(' / ')}`);
+  check('compact toolbar File menu opens', itemLabels.length > 0, `${fileLabel?.trim()}: ${itemLabels.join(' / ')}`);
   check('File menu keeps both imports, open session and clear',
     itemLabels.some((l) => /import files/i.test(l))
     && itemLabels.some((l) => /import folder/i.test(l))

@@ -15,7 +15,7 @@ export interface Playback {
 
 function TransportIcon({ kind }: { kind: 'rewind' | 'back' | 'play' | 'pause' | 'forward' | 'toEnd' }) {
   return (
-    <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
       {kind === 'rewind' && <path d="M4 4h2v12H4zm12 .5v11L7 10z" />}
       {kind === 'back' && <path d="M9.5 5v10l-7-5zm8 0v10l-7-5z" />}
       {kind === 'forward' && <path d="M2.5 5v10l7-5zm8 0v10l7-5z" />}

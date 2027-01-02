@@ -15,7 +15,7 @@ export function GuideDialog({ onClose, onOpenShortcuts, onOpenUrl }: {
   onOpenUrl: (url: string) => void;
 }) {
   const { t, lang } = useI18n();
-  return <Dialog title={t('menu.userGuide')} onClose={onClose} className="guide-dialog">
+  return <Dialog title={t('menu.userGuide')} onClose={onClose} className="guide-dialog" showHeader closeLabel={t('ble.close')}>
     <div className="guide-topics">
       {GUIDE_TOPICS.map((topic) => <section key={topic.id} className="guide-topic">
         <h3>{pickLocalized(topic.title, lang)}</h3>

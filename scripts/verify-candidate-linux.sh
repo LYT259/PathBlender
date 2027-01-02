@@ -9,10 +9,10 @@ check_frame() {
   local png="$1"
   local mean=0 std=0 c_mean=0 c_std=0
   read -r mean std < <(convert "$png" -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
-  # Also inspect the inner WebView content region (excluding titlebar, menu bar,
-  # and outer window edges): a crashed WebKitWebProcess leaves a solid gray
-  # canvas whose full-screen std is ~16 (fooled mean>1 && std>1) while its
-  # center content std is 0 (#503).
+  # Also inspect the inner WebView content region (excluding titlebar and outer
+  # window edges; Linux desktop omits an in-window GTK menu bar): a crashed
+  # WebKitWebProcess leaves a solid gray canvas whose full-screen std is ~16
+  # (fooled mean>1 && std>1) while its center content std is 0 (#503).
   read -r c_mean c_std < <(convert "$png" -crop 1200x700+200+120 +repage -colorspace gray -format '%[fx:int(mean*255)] %[fx:int(standard_deviation*255)]\n' info: 2>/dev/null || echo "0 0")
   echo "$mean $std $c_mean $c_std"
 }

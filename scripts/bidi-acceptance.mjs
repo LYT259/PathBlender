@@ -21,8 +21,8 @@ const SHOTS = join(dirname(fileURLToPath(import.meta.url)), '..', '.bidi-accepta
 mkdirSync(SHOTS, { recursive: true });
 
 const ROUNDS = [
-  { lang: 'en', dir: 'ltr', tryLabel: 'Try an example' },
-  { lang: 'he', dir: 'rtl', tryLabel: 'נסו דוגמה' },
+  { lang: 'en', dir: 'ltr', tryLabel: 'Try an example', prefsLabel: 'Preferences' },
+  { lang: 'he', dir: 'rtl', tryLabel: 'נסו דוגמה', prefsLabel: 'העדפות' },
 ];
 
 const results = [];
@@ -37,7 +37,7 @@ const browser = await chromium
   .catch(() => chromium.launch());
 
 try {
-  for (const { lang, dir, tryLabel } of ROUNDS) {
+  for (const { lang, dir, tryLabel, prefsLabel } of ROUNDS) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
     const page = await ctx.newPage();
     const errors = [];
@@ -58,28 +58,54 @@ try {
     check(`${lang}: no horizontal overflow (welcome)`, welcomeOverflow <= 1, `+${welcomeOverflow}px`);
     await page.screenshot({ path: join(SHOTS, `welcome-${lang}.png`) });
 
-    // First Tab lands on the first menu-bar control with a visible ring.
+    check(`${lang}: top menu bar is absent (welcome)`,
+      (await page.locator('.menu-bar').count()) === 0 && (await page.locator('.menu-top').count()) === 0);
+
+    // First Tab lands on the compact toolbar File menu trigger with a visible ring.
     await page.keyboard.press('Tab');
     const focusInfo = await page.evaluate(() => {
       const el = document.activeElement;
       const cs = getComputedStyle(el);
-      return { cls: el?.className ?? '', outline: cs.outlineStyle !== 'none' && cs.outlineWidth !== '0px' };
+      return {
+        cls: el?.className ?? '',
+        testId: el?.getAttribute('data-testid') ?? '',
+        outline: cs.outlineStyle !== 'none' && cs.outlineWidth !== '0px',
+      };
     });
-    check(`${lang}: first Tab focuses the first menu`, focusInfo.cls.includes('menu-top'), focusInfo.cls.slice(0, 40));
+    check(`${lang}: first Tab focuses the toolbar File menu trigger`,
+      focusInfo.testId === 'toolbar-file-menu' && focusInfo.cls.includes('toolbar-menu-trigger'),
+      `${focusInfo.testId} / ${focusInfo.cls.slice(0, 40)}`);
     check(`${lang}: focus ring visible after Tab`, focusInfo.outline === true);
 
-    // Every menu panel — first, last — must fit the viewport in both directions.
-    for (const which of ['first', 'last']) {
-      const top = which === 'first' ? page.locator('.menu-top').first() : page.locator('.menu-top').last();
-      await top.click();
-      await page.waitForTimeout(150);
-      const panel = page.locator('.menu-panel').last();
-      const box = await panel.boundingBox();
-      const ok = box !== null && inViewport(box, vw);
-      check(`${lang}: ${which} menu panel inside viewport`, ok, box ? `x=${box.x.toFixed(1)} w=${box.width.toFixed(1)}` : 'no panel');
-      if (which === 'last') await page.screenshot({ path: join(SHOTS, `menu-${which}-${lang}.png`) });
-      await page.keyboard.press('Escape');
-    }
+    // Welcome compact toolbar File menu: ArrowDown opens and moves focus through items,
+    // stays aligned to the inline-end edge inside viewport, Escape restores focus to trigger.
+    const welcomeTrigger = page.getByTestId('toolbar-file-menu');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(150);
+    const welcomePanel = page.locator('.menu-panel.toolbar-menu-panel').last();
+    const welcomeTriggerBox = await welcomeTrigger.boundingBox();
+    const welcomePanelBox = await welcomePanel.boundingBox();
+    const welcomeEdgeAligned = welcomePanelBox !== null && welcomeTriggerBox !== null
+      && (dir === 'rtl'
+        ? Math.abs(welcomePanelBox.x - welcomeTriggerBox.x) <= 2
+        : Math.abs((welcomePanelBox.x + welcomePanelBox.width) - (welcomeTriggerBox.x + welcomeTriggerBox.width)) <= 2);
+    check(`${lang}: welcome toolbar File menu fits viewport and aligns inline-end`,
+      welcomePanelBox !== null && inViewport(welcomePanelBox, vw) && welcomeEdgeAligned,
+      welcomePanelBox ? `x=${welcomePanelBox.x.toFixed(1)} w=${welcomePanelBox.width.toFixed(1)}` : 'no panel');
+    const firstItemText = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(80);
+    const secondItemText = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+    check(`${lang}: welcome File menu keyboard ArrowDown navigates items`,
+      firstItemText.length > 0 && secondItemText.length > 0 && firstItemText !== secondItemText,
+      `${firstItemText} → ${secondItemText}`);
+    await page.screenshot({ path: join(SHOTS, `menu-welcome-${lang}.png`) });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    const restoredAfterEsc = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '');
+    check(`${lang}: Escape closes welcome File menu and restores trigger focus`,
+      (await page.locator('.menu-panel').count()) === 0 && restoredAfterEsc === 'toolbar-file-menu',
+      restoredAfterEsc);
 
     // Load the example scene, then re-check the full workspace.
     await page.getByRole('button', { name: tryLabel }).first().click();
@@ -128,32 +154,39 @@ try {
     });
     check(`${lang}: timeline axis stays ltr`, timelineDir === 'ltr', timelineDir);
 
-    // View menu submenu flies out on the reading side and stays on screen.
-    const viewTop = page.locator('.menu-top').nth(2);
-    await viewTop.click();
+    // Workspace compact toolbar File menu aligns to inline-start, fits the viewport,
+    // and supports full keyboard navigation (ArrowDown / ArrowUp / Escape) in both LTR and RTL.
+    const wsTrigger = page.getByTestId('toolbar-file-menu');
+    await wsTrigger.click();
     await page.waitForTimeout(150);
-    const sub = page.locator('.menu-panel .menu-sub').first();
-    const subCount = await sub.count();
-    if (subCount > 0) {
-      await sub.hover();
-      await page.waitForTimeout(200);
-      const subBox = await page.locator('.menu-sub-panel').last().boundingBox();
-      const wrapBox = await sub.boundingBox();
-      const ok = subBox !== null && wrapBox !== null && inViewport(subBox, vw)
-        && (dir === 'rtl' ? subBox.x + subBox.width <= wrapBox.x + 2 : subBox.x >= wrapBox.x + wrapBox.width - 2);
-      check(`${lang}: submenu opens ${dir === 'rtl' ? 'left' : 'right'} and fits`, ok,
-        subBox ? `sub.x=${subBox.x.toFixed(1)} w=${subBox.width.toFixed(1)}` : 'no submenu');
-      await page.screenshot({ path: join(SHOTS, `submenu-${lang}.png`) });
-    } else {
-      check(`${lang}: submenu present in View menu`, false, 'no .menu-sub');
-    }
+    const wsPanel = page.locator('.menu-panel.toolbar-menu-panel').last();
+    const wsTriggerBox = await wsTrigger.boundingBox();
+    const wsPanelBox = await wsPanel.boundingBox();
+    const wsEdgeAligned = wsPanelBox !== null && wsTriggerBox !== null
+      && (dir === 'rtl'
+        ? Math.abs((wsPanelBox.x + wsPanelBox.width) - (wsTriggerBox.x + wsTriggerBox.width)) <= 2
+        : Math.abs(wsPanelBox.x - wsTriggerBox.x) <= 2);
+    check(`${lang}: workspace toolbar File menu aligns inline-start and fits viewport`,
+      wsPanelBox !== null && inViewport(wsPanelBox, vw) && wsEdgeAligned,
+      wsPanelBox ? `x=${wsPanelBox.x.toFixed(1)} w=${wsPanelBox.width.toFixed(1)}` : 'no panel');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(80);
+    const wsItem1 = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(80);
+    const wsItem2 = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(80);
+    const wsItemBack = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+    check(`${lang}: workspace File menu keyboard ArrowDown/ArrowUp navigates items`,
+      wsItem1.length > 0 && wsItem2.length > 0 && wsItem1 !== wsItem2 && wsItemBack === wsItem1,
+      `${wsItem1} → ${wsItem2} → ${wsItemBack}`);
+    await page.screenshot({ path: join(SHOTS, `menu-workspace-${lang}.png`) });
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
 
     // Preferences: switch knob mirrors; language picker keeps mark physical right.
-    await page.locator('.menu-top').last().click();
-    await page.waitForTimeout(150);
-    await page.locator('.menu-panel button').last().click(); // Help → About opens prefs on web
+    await page.getByRole('button', { name: prefsLabel, exact: true }).click();
     await page.waitForTimeout(400);
     const panelThere = await page.locator('.preferences-panel').count();
     check(`${lang}: preferences dialog opens`, panelThere === 1);

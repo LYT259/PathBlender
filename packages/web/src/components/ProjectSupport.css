@@ -2,10 +2,30 @@
 .project-star:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 :where(html.kbd-nav) .project-star:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 6px; }
 .project-star svg { flex-shrink: 0; }
-.project-support { display: flex; align-items: flex-start; gap: 8px; padding-block: 12px; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.5; }
+.project-support { display: flex; align-items: flex-start; gap: 8px; padding-block: 12px; border-block-start: 1px solid var(--border); font-size: 12px; line-height: 1.5; }
 .project-support > div { flex: 1; min-width: 0; }
 .project-support strong { font-weight: 600; }
-.project-support p { color: var(--fg-dim); margin: 4px 0 8px; }
+.project-support p { color: var(--fg-dim); margin-block: 4px 8px; margin-inline: 0; }
 .toolbar .project-star { flex-shrink: 1; min-width: 0; font-size: 12px; padding: 6px 8px; }
-.start-guide { flex-wrap: wrap; align-items: center; gap: 4px; }
-.start-guide .project-star { padding: 6px 14px; font-size: 13px; }
+.start-guide .project-star {
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--fg-dim);
+  text-decoration: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.start-guide .project-star:hover {
+  color: var(--fg);
+  background: var(--hover);
+  text-decoration: none;
+}
+.start-guide .project-star:active {
+  background: var(--hover);
+}
+.start-guide .project-star svg {
+  width: 14px;
+  height: 14px;
+}

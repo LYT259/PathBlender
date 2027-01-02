@@ -35,14 +35,18 @@ describe('welcome flow', () => {
     const welcome = screen.getByRole('region', { name: 'Import paths to get started' });
     expect(within(welcome).getAllByRole('button')).toHaveLength(6);
     expect(within(welcome).getByRole('heading', { name: 'PathBlender' })).toBeInTheDocument();
-    // Brand, then straight to the buttons (the 2026-10-07 purpose pitch was
-    // removed on user request — the welcome screen stays copy-light);
-    // the quick-guide link closes the column, with the public-ready Star
-    // link after it (gate flipped on 2026-10-13 ahead of going public).
+    // Brand lockup stays copy-light (no marketing tagline below the heading —
+    // 2026-10-07 PR #294), while each action card/row surfaces its existing
+    // concise localized hint; the quiet footer carries Quick guide + Star.
+    expect(within(welcome).getByRole('banner').textContent).toBe('PathBlender');
     expect(welcome.textContent).toBe([
       'PathBlender',
-      'Import path files', 'Import folder', 'Open saved session', 'Try an example',
-      'Try your first path check', en['menu.userGuide'], engagementEnglish.star,
+      'Import path files', en['welcome.importFileHint'],
+      'Import folder', en['welcome.importFolderHint'],
+      'Open saved session', en['welcome.openSessionHint'],
+      'Try an example', en['welcome.exampleHint'],
+      engagementEnglish.firstCheck, engagementEnglish.firstCheckHint,
+      en['menu.userGuide'], engagementEnglish.star,
     ].join(''));
     expect(within(welcome).getByRole('button', { name: 'Import path files' })).toHaveAccessibleDescription(/Choreo or PathPlanner/);
     const folder = within(welcome).getByRole('button', { name: 'Import folder' });
@@ -53,9 +57,9 @@ describe('welcome flow', () => {
     expect(within(welcome).queryByText('You can also drop files or a folder into this window')).not.toBeInTheDocument();
 
     const toolbar = within(document.querySelector<HTMLElement>('.toolbar')!);
-    // The restored ? help entry (2026-10-10) sits beside Preferences; on the
-    // welcome screen the A-B compare button stays hidden (needs robots).
-    expect(toolbar.getAllByRole('button').map((button) => button.getAttribute('aria-label') || button.textContent)).toEqual(['Quick guide', 'Preferences']);
+    // On non-macOS hosts the compact File menu trigger sits beside ? and
+    // Preferences (replaces the removed 28px top menu bar strip).
+    expect(toolbar.getAllByRole('button').map((button) => button.getAttribute('aria-label') || button.textContent)).toEqual(['File', 'Quick guide', 'Preferences']);
     expect(toolbar.queryByText('PathBlender', { exact: true })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'How to use PathBlender' })).not.toBeInTheDocument();
   });

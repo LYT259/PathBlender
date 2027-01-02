@@ -132,7 +132,6 @@ const PHYSICAL_ALLOWLIST: { file: string; selector: string; prop: string; why: s
 
   // --- Direction-neutral motion / symmetric centering ---
   { file: 'components/OnboardingTasks.css', selector: '.tour-toggle', prop: 'transform', why: 'rotate(±90deg) yields vertical (up/down) arrows — direction-neutral' },
-  { file: 'components/WelcomeScreen.css', selector: '.start-secondary::before', prop: '*', why: 'left:50% + translate(-50%,-50%) is symmetric centering' },
   { file: 'components/PreferencesPanel.css', selector: '.prefs-drag-layer', prop: '*', why: 'symmetric left:0;right:0 stretch behind the prefs window' },
   { file: 'app.css', selector: '.toast', prop: '*', why: 'symmetric centering (left:0;right:0;margin:auto)' },
 
@@ -140,26 +139,8 @@ const PHYSICAL_ALLOWLIST: { file: string; selector: string; prop: string; why: s
   { file: 'app.css', selector: "html[dir='rtl']", prop: '*', why: 'the deliberate ltr pins for timeline/conflict-list/number inputs' },
   { file: 'components/LanguagePicker.css', selector: '.language-picker-mark', prop: 'unicode-bidi', why: 'bidi isolation of the mark column — correct in both directions' },
 
-  // --- Dead styles: selectors with no live DOM (verified 2026-11-09, rg over
-  //     all .tsx/.ts). Left in place; removal is a separate cleanup, and the
-  //     entries below keep them from masking new live regressions. ---
-  { file: 'app.css', selector: '.ai-', prop: '*', why: 'dead: AI feature removed 2026-09-30, no TSX references' },
-  { file: 'app.css', selector: '.editor-bar', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.editor-actions', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.waypoint-panel', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.wp-', prop: '*', why: 'dead waypoint editor styles, no TSX references' },
-  { file: 'app.css', selector: '.band-', prop: '*', why: 'dead per-robot band styles, no TSX references' },
-  { file: 'app.css', selector: '.canvas-tools', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.geom-', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.chev', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'app.css', selector: '.sw-track', prop: '*', why: 'dead switch styles, no TSX references' },
+  // --- Pinned-ltr clock helper inside app.css ---
   { file: 'app.css', selector: '.clock', prop: 'margin-left', why: 'margin-left:auto inside the pinned-ltr timeline transport pushes the clock to the physical time-axis end' },
-  { file: 'app.css', selector: '.auto-resolve', prop: '*', why: 'dead selector, no TSX references' },
-  { file: 'workspace.css', selector: '.switch', prop: '*', why: 'dead switch styles, no TSX references' },
-  { file: 'workspace.css', selector: '.ai-', prop: '*', why: 'dead: AI feature removed 2026-09-30, no TSX references' },
-  { file: 'workspace.css', selector: '.history-controls', prop: '*', why: 'margin-left:0 is a no-op in both directions (keeps flex default)' },
-  { file: 'workspace.css', selector: '.wp-head', prop: '*', why: 'dead waypoint styles, no TSX references' },
-  { file: 'workspace.css', selector: '.wp-toggle', prop: '*', why: 'dead waypoint styles, no TSX references' },
 ];
 
 function matchesEntry(d: Decl, a: (typeof PHYSICAL_ALLOWLIST)[number]): boolean {
@@ -175,7 +156,7 @@ describe('bidirectional CSS physical-direction contract', () => {
   const decls = extractDeclarations();
 
   it('enumerates a non-trivial inventory', () => {
-    expect(decls.length).toBeGreaterThan(80);
+    expect(decls.length).toBeGreaterThan(50);
   });
 
   it('every physical declaration is converted or on the reviewable allowlist', () => {

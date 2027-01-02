@@ -220,14 +220,17 @@ jobs:
           "running, window: $($proc.MainWindowTitle), version: $actual" | Out-File -FilePath smoke-result.txt
       - name: Open Preferences on the candidate build
         # The published-artifact update workflow cannot cover a branch-side
-        # window fix. Exercise the actual candidate: Help > Check for updates
-        # must open a populated Preferences window with its channel combobox.
+        # window fix. Exercise the actual candidate: assert no native Win32
+        # menu bar is attached (HMENU == 0), then open Preferences via the
+        # WebView toolbar button (with Ctrl+, fallback) and verify the Updates
+        # tab exposes both the Update channel combobox and Check for updates.
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class CandidateNativeMenu { [DllImport("user32.dll")] public static extern IntPtr GetMenu(IntPtr hWnd); }'
           function Save-CandidateScreen {
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
@@ -281,55 +284,42 @@ jobs:
             if ($El.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand(); return }
             throw "element not invokable: $($El.Current.Name)"
           }
-          function Invoke-MenuItem($El) {
-            $pat = $null
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) { $pat.Invoke(); return $true }
-            $legacy = $null
-            if ($El.TryGetCurrentPattern([System.Windows.Automation.AutomationElement]::LegacyIAccessiblePattern, [ref]$legacy)) { $legacy.DoDefaultAction(); return $true }
-            return $false
-          }
-          function Open-HelpMenuItem($main, [string]$ItemName, [int]$Seconds) {
-            $help = Wait-Element $main "Help" 30
-            if (-not $help) { return $false }
-            $deadline = (Get-Date).AddSeconds($Seconds)
-            while ((Get-Date) -lt $deadline) {
-              try {
-                $pat = $null
-                if ($help.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) { $pat.Expand() }
-                elseif (-not (Invoke-MenuItem $help)) { Start-Sleep -Milliseconds 400; continue }
-                $itemCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $ItemName)
-                $item = $help.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $itemCond)
-                if (-not $item) {
-                  $menuCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
-                  foreach ($popup in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $menuCond)) {
-                    $item = $popup.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $itemCond)
-                    if ($item) { break }
-                  }
-                }
-                if ($item -and (Invoke-MenuItem $item)) { return $true }
-              } catch {
-                # A transient menu closure is retried inside the deadline.
-              }
-              Start-Sleep -Milliseconds 300
-            }
-            return $false
-          }
           Save-CandidateScreen
           try {
             $main = Wait-Window "PathBlender" 30
             if (-not $main) { Write-Host "::error::candidate main window not found"; exit 1 }
             if (-not (Wait-Element $main "Import path files" 30)) { Write-Host "::error::candidate main welcome content missing after legacy profile recovery"; exit 1 }
+            $mainHandle = [IntPtr]$main.Current.NativeWindowHandle
+            if ($mainHandle -eq [IntPtr]::Zero) { Write-Host "::error::candidate main window has no native handle"; exit 1 }
+            $mainMenu = [CandidateNativeMenu]::GetMenu($mainHandle)
+            if ($mainMenu -ne [IntPtr]::Zero) { Write-Host "::error::candidate main window unexpectedly attached a Win32 menu bar (HMENU=$mainMenu)"; exit 1 }
+            Write-Host "Verified candidate main window has no native Win32 menu bar (HMENU=0)"
             $main.SetFocus()
-            if (-not (Open-HelpMenuItem $main "Check for updates" 20)) { Write-Host "::error::Help > Check for updates was not invokable"; exit 1 }
-            $prefs = Wait-Window "Preferences" 30
+            $prefs = $null
+            $prefsBtn = Wait-Element $main "Preferences" 30
+            if ($prefsBtn) {
+              Invoke-Element $prefsBtn
+              $prefs = Wait-Window "Preferences" 30
+            }
+            if (-not $prefs) {
+              Write-Host "Preferences toolbar button did not open Preferences — falling back to Ctrl+,"
+              $main.SetFocus()
+              Start-Sleep -Milliseconds 250
+              [System.Windows.Forms.SendKeys]::SendWait("^,")
+              $prefs = Wait-Window "Preferences" 25
+            }
             if (-not $prefs) { Write-Host "::error::Preferences window did not open"; exit 1 }
+            $prefsMenu = [CandidateNativeMenu]::GetMenu([IntPtr]$prefs.Current.NativeWindowHandle)
+            if ($prefsMenu -ne [IntPtr]::Zero) { Write-Host "::error::Preferences window unexpectedly attached a Win32 menu bar (HMENU=$prefsMenu)"; exit 1 }
             $updates = Wait-Element $prefs "Updates" 30
             if (-not $updates) { Write-Host "::error::Updates tab not found on the candidate build"; exit 1 }
             Invoke-Element $updates
             $channel = Wait-Element $prefs "Update channel" 30
             if (-not $channel) { $channel = Wait-ControlType $prefs ([System.Windows.Automation.ControlType]::ComboBox) 15 }
             if (-not $channel) { Write-Host "::error::Update channel control not found on the candidate build"; exit 1 }
-            Write-Host "Preferences opened with a live channel combobox on the candidate build"
+            $checkUpdates = Wait-Element $prefs "Check for updates" 15
+            if (-not $checkUpdates) { Write-Host "::error::Check for updates button not found on the candidate build"; exit 1 }
+            Write-Host "Preferences opened without a Win32 menu bar, with live channel combobox and Check for updates button"
           } finally {
             Save-CandidateScreen
           }

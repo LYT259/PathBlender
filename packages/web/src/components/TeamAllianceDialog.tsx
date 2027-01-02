@@ -35,6 +35,8 @@ export function TeamAllianceDialog({ teams, onApply, onCancel }: {
     title={t('import.allianceTitle')}
     onClose={onCancel}
     className="team-alliance-dialog"
+    showHeader
+    closeLabel={t('ble.close')}
     onKeyDown={(e) => {
       // Enter confirms with the current choices. Focused buttons keep their
       // native Enter semantics (Cancel cancels, Import submits the form), and
@@ -70,7 +72,7 @@ export function TeamAllianceDialog({ teams, onApply, onCancel }: {
           ))}
         </ul>
       </div>
-      <div className="wpilog-actions">
+      <div className="dialog-actions">
         <button type="button" className="btn" onClick={onCancel}>{t('import.allianceCancel')}</button>
         <button type="submit" className="btn accent">{t('import.allianceApply')}</button>
       </div>

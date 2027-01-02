@@ -300,6 +300,60 @@ export function menuSpecPayload(sections: MenuSection[]): { menus: MenuPayloadSe
 }
 
 /**
+ * Compact toolbar File/Session dropdown entries for hosts without an OS-level
+ * top-of-screen menu bar (Web, Windows desktop, Linux desktop). Reuses the
+ * exact same dispatch ids and i18n keys as `buildMenuSpec`, exposing only the
+ * non-redundant file/session/export/utility actions without duplicating Edit,
+ * View or Playback controls already visible on screen.
+ */
+export function buildToolbarMenuItems(ctx: MenuContext): MenuEntry[] {
+  const { t } = ctx;
+  const hasRobots = ctx.robotsCount > 0;
+  const items: MenuEntry[] = [
+    item('import', t('actions.import'), { accelerator: 'CmdOrCtrl+O' }),
+    item('import-folder', t('library.importFolder'), { accelerator: 'Shift+CmdOrCtrl+O' }),
+    item('open-session', t('welcome.openSession')),
+  ];
+  if (!ctx.viewerOnly) {
+    items.push(
+      sep(),
+      item('save', t('actions.save'), { accelerator: 'CmdOrCtrl+S', enabled: hasRobots }),
+      item('export-package', t('menu.exportPackage'), { enabled: hasRobots }),
+      item('export-gif', t('menu.exportGif'), { enabled: hasRobots }),
+      sep(),
+      item('share-ble', t('ble.menu')),
+    );
+  }
+  items.push(sep());
+  if (hasRobots) {
+    items.push(
+      item('jump-first-issue', t('menu.jumpFirstIssue'), { enabled: ctx.hasIssues }),
+      item('open-tour', t('tour.title')),
+      sep(),
+      item('clear', t('menu.clearSession')),
+    );
+  } else {
+    items.push(
+      item('open-tour', t('tour.title')),
+      item('open-guide', t('menu.userGuide')),
+      item('open-shortcuts', t('help.title')),
+    );
+  }
+  if (ctx.isDesktop) {
+    items.push(
+      sep(),
+      item('preferences', t('prefs.title'), { accelerator: 'CmdOrCtrl+,' }),
+      item(
+        'check-update',
+        t(ctx.inAppUpdatesSupported === false ? 'prefs.downloadUpdates' : 'prefs.checkUpdates'),
+      ),
+      item('about', t('menu.about')),
+    );
+  }
+  return items;
+}
+
+/**
  * Every dispatchable id in the spec, in tree order. The app binds exactly
  * these to `pb-menu-*` events, so a new menu item without an entry here
  * (and in runMenuCommand) fails loudly in tests instead of silently.

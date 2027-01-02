@@ -280,8 +280,8 @@ export function RobotInspector({ robot, libraryProfiles, onApplyProfile }: Robot
         </div>
         <p className="robot-inspector-caption">{t('robots.bumper')}</p>
         <dl className="robot-dimensions">
-          <div className={`robot-dimension-card ${fileGeometry ? 'is-verified' : 'is-default'}`}><dt>{t('robots.length')}</dt><dd>{formatLength(trajectory.geometry.lengthM, unit, lang)}</dd></div>
-          <div className={`robot-dimension-card ${fileGeometry ? 'is-verified' : 'is-default'}`}><dt>{t('robots.width')}</dt><dd>{formatLength(trajectory.geometry.widthM, unit, lang)}</dd></div>
+          <div className={`robot-dimension-card ${fileGeometry ? 'is-verified' : 'is-default'}`}><dt>{t('robots.length')}{!fileGeometry && <Icon name="warning" size={12} />}</dt><dd>{formatLength(trajectory.geometry.lengthM, unit, lang)}</dd></div>
+          <div className={`robot-dimension-card ${fileGeometry ? 'is-verified' : 'is-default'}`}><dt>{t('robots.width')}{!fileGeometry && <Icon name="warning" size={12} />}</dt><dd>{formatLength(trajectory.geometry.widthM, unit, lang)}</dd></div>
           {trajectory.massKG !== undefined && <div><dt>{t('robots.mass')}</dt><dd>{n(trajectory.massKG, 0)} kg</dd></div>}
           {trajectory.holonomic !== undefined && <div><dt>{t('robots.drive')}</dt><dd>{t(trajectory.holonomic ? 'robots.driveHolonomic' : 'robots.driveDifferential')}</dd></div>}
         </dl>
