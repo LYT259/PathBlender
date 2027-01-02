@@ -5,10 +5,14 @@
 .workspace-empty.start-screen {
   position: relative;
   justify-content: flex-start;
-  padding-block: 20px 32px;
+  padding-block: 56px 40px;
   padding-inline: 28px;
   background-color: var(--bg);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.022) 0%, transparent 44%);
+}
+
+body.desktop.desktop-macos .workspace-empty.start-screen {
+  padding-block-start: 72px;
 }
 
 [data-theme='light'] .workspace-empty.start-screen {
@@ -421,7 +425,7 @@
 /* ---------- Responsive & Accessibility Media Queries ---------- */
 @media (max-width: 640px) {
   .workspace-empty.start-screen {
-    padding-block: 20px 28px;
+    padding-block: 56px 28px;
     padding-inline: 16px;
   }
   .start-brand {
@@ -467,7 +471,10 @@
 
 @media (max-height: 700px) and (min-width: 641px) {
   .workspace-empty.start-screen {
-    padding-block: 14px 20px;
+    padding-block: 52px 24px;
+  }
+  body.desktop.desktop-macos .workspace-empty.start-screen {
+    padding-block: 68px 24px;
   }
   .start-brand {
     margin-block-end: 16px;

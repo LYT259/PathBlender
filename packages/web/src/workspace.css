@@ -70,8 +70,29 @@ button:disabled { cursor: default; }
 body.desktop.desktop-macos .workspace-toolbar { min-height: 66px; padding-block: 9px; padding-inline-end: 16px; padding-left: 100px; }
 .workspace-toolbar .toolbar-spacer { align-self: stretch; min-width: 24px; }
 .toolbar-divider { flex: none; width: 1px; height: 18px; margin-inline: 3px; background: var(--border); pointer-events: none; }
-.app.is-welcome > .workspace-toolbar { min-height: 44px; background: var(--bg); border-bottom: 0; }
+.app.is-welcome { position: relative; }
+.app.is-welcome > .workspace-toolbar {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 20;
+  min-height: 44px;
+  background: transparent;
+  border-block-end: 0;
+  box-shadow: none;
+}
 body.desktop.desktop-macos .app.is-welcome > .workspace-toolbar { min-height: 66px; }
+.app.is-welcome > .workspace-toolbar .tool-btn {
+  border-radius: 8px;
+  color: var(--fg-dim);
+}
+.app.is-welcome > .workspace-toolbar .tool-btn:hover:not(:disabled),
+.app.is-welcome > .workspace-toolbar .toolbar-menu-trigger[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.app.is-welcome .import-banner { margin-block-start: 44px; }
+body.desktop.desktop-macos .app.is-welcome .import-banner { margin-block-start: 66px; }
 .app.is-welcome .workspace-stage { background: var(--bg); }
 
 .tool-btn {
