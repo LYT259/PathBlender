@@ -119,16 +119,22 @@ describe('the canvas-bar overlay pair', () => {
     expect(canvas3dProps.showHeatmap).toBe(false);
   });
 
-  it('stays in sync with the View menu heatmap command', async () => {
-    render(<App />);
-    fireEvent.drop(window, { dataTransfer: { files: [new File([raw], 'A.ghostauto')] } });
-    await waitFor(() => expect(screen.getByTestId('field-2d')).toBeInTheDocument());
-    // Default-on means the menu offers to hide it; the menu command and the
-    // segmented button toggle the SAME state in both directions.
-    fireEvent.click(screen.getByText('View', { selector: '.menu-top' }));
-    fireEvent.click(screen.getByText('Hide occupancy zones'));
-    await waitFor(() => expect(overlayButtons().heatmap).toHaveAttribute('aria-pressed', 'false'));
-    fireEvent.click(overlayButtons().heatmap);
-    await waitFor(() => expect(overlayButtons().heatmap).toHaveAttribute('aria-pressed', 'true'));
+  it('stays in sync with the desktop View menu heatmap command', async () => {
+    vi.resetModules();
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: vi.fn(() => Promise.resolve()) };
+    try {
+      const { App: DesktopApp } = await import('../src/App');
+      render(<DesktopApp />);
+      fireEvent.drop(window, { dataTransfer: { files: [new File([raw], 'A.ghostauto')] } });
+      await waitFor(() => expect(screen.getByTestId('field-2d')).toBeInTheDocument());
+      // Native menu pb-menu-heatmap command and segmented button toggle the SAME state.
+      window.dispatchEvent(new CustomEvent('pb-menu-heatmap'));
+      await waitFor(() => expect(overlayButtons().heatmap).toHaveAttribute('aria-pressed', 'false'));
+      fireEvent.click(overlayButtons().heatmap);
+      await waitFor(() => expect(overlayButtons().heatmap).toHaveAttribute('aria-pressed', 'true'));
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      vi.resetModules();
+    }
   });
 });

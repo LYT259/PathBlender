@@ -511,7 +511,7 @@ export function SequenceTimelineComposer({ robots, selectedId, onSelect, autoPer
         <option value="full">{t('timeline.rangeFull')}</option>
         <option value="paths">{t('timeline.rangePaths')}</option>
       </SelectControl>} />
-    <div className="sequence-route-library" ref={libraryRef}>
+    <div className={`sequence-route-library${occupied ? ' is-occupied' : ''}`} ref={libraryRef}>
       <div className="sequence-route-options">
       {library.map(({ route, blocked, outOfZone, continuity, region }, index) => {
         // A caption chip opens each start group (and the trailing unmatched
@@ -566,6 +566,12 @@ export function SequenceTimelineComposer({ robots, selectedId, onSelect, autoPer
         <option value="name">{t('sequence.orderName')}</option>
         <option value="start">{t('sequence.orderStart')}</option>
       </SelectControl>}
+      {occupied && (
+        <span className="sequence-library-hint" role="note">
+          <Icon name="info" size={13} />
+          <span>{t('sequence.libraryOccupied')}</span>
+        </span>
+      )}
     </div>
     <div className="sequence-timeline-scroll" dir="ltr"><div className="sequence-timeline-surface">
       <div className="sequence-axis"><span>s</span><div onPointerDown={beginScrub}>{ticks.map((tick) => <span key={tick} style={{ left: percent(tick) }}>{tick}</span>)}</div></div>
@@ -689,8 +695,12 @@ export function SequenceTimelineComposer({ robots, selectedId, onSelect, autoPer
       </div>;
     })()}
     {playback && <div className="timeline-workspace sequence-playback-controls">
-      <input type="range" min="0" max={autoPeriodS} step="0.01" value={Math.min(autoPeriodS, playback.t)} aria-label={t('timeline.position')}
-        onChange={(event) => { playback.setPlaying(false); playback.setT(Number(event.target.value)); }} />
+      <div className="sequence-scrubber-row">
+        <div className="sequence-scrubber-track">
+          <input className="timeline-scrubber sequence-scrubber" type="range" min="0" max={autoPeriodS} step="0.01" value={Math.min(autoPeriodS, playback.t)} aria-label={t('timeline.position')}
+            onChange={(event) => { playback.setPlaying(false); playback.setT(Number(event.target.value)); }} />
+        </div>
+      </div>
       <PlaybackControls playback={playback} end={playbackEndS ?? autoPeriodS} />
     </div>}
   </section>;

@@ -883,14 +883,16 @@ describe('published-release verification workflow (release-verify.yml)', () => {
     expect(run).toContain('CopyFromScreen');
   });
 
-  it('requires real Windows welcome content before capturing the release screenshot', () => {
+  it('requires real Windows welcome content and zero Win32 menu bar before capturing the release screenshot', () => {
     const run = runText(windows);
     expect(run).toContain('function Wait-NamedElement');
-    expect(run).toContain('$helpDeadline = (Get-Date).AddSeconds(60)');
-    expect(run).toContain('GetMenuStringW');
-    expect(run).toContain('GetMenuItemCount');
+    expect(run).toContain('public static class NativeMenu');
+    expect(run).toContain('GetMenu(IntPtr hWnd)');
+    expect(run).not.toContain('GetMenuStringW');
+    expect(run).toContain('$menuHandle -ne [IntPtr]::Zero');
     expect(run).toContain('$import = Wait-NamedElement $main "Import path files" 60');
-    expect(run).toContain('if (-not $help -or -not $import)');
+    expect(run).toContain('$prefsBtn = Wait-NamedElement $main "Preferences" 60');
+    expect(run).toContain('if (-not $import -or -not $prefsBtn)');
     expect(run).toContain('} finally {');
   });
 
@@ -1031,7 +1033,7 @@ describe('Windows offline installer pipeline', () => {
     expect(windows).toContain('_x64-offline-setup.exe');
     expect(windows).toContain('-ArgumentList "/S"');
   });
-  it('waits for the real Windows menu, loads screenshot support and preserves failure evidence', () => {
+  it('verifies no Win32 menu bar, opens Preferences via the toolbar (or Ctrl+,), loads screenshot support and preserves failure evidence', () => {
     const beta = readFileSync(resolve(ROOT, '.github/workflows/beta-verify.yml'), 'utf-8');
     const windows = beta.slice(beta.indexOf('  windows-desktop:'), beta.indexOf('  macos-web:'));
     const start = windows.indexOf('      - name: Open Preferences on the candidate build');
@@ -1039,12 +1041,18 @@ describe('Windows offline installer pipeline', () => {
     const step = windows.slice(start, end);
     expect(step).toContain('Add-Type -AssemblyName System.Windows.Forms');
     expect(step).toContain('function Wait-Element');
-    expect(step).toContain('$help = Wait-Element $main "Help" 30');
+    expect(step).toContain('GetMenu(IntPtr hWnd)');
+    expect(step).toContain('$mainMenu -ne [IntPtr]::Zero');
+    expect(step).toContain('$prefsMenu -ne [IntPtr]::Zero');
+    expect(step).not.toContain('Open-HelpMenuItem');
+    expect(step).toContain('$prefsBtn = Wait-Element $main "Preferences" 30');
+    expect(step).toContain('Invoke-Element $prefsBtn');
+    expect(step).toContain('SendWait("^,")');
     expect(step).toContain('$updates = Wait-Element $prefs "Updates" 30');
     expect(step).toContain('Invoke-Element $updates');
     expect(step).toContain('$channel = Wait-Element $prefs "Update channel" 30');
     expect(step).toContain('Wait-ControlType $prefs');
-    expect(step).toContain('"Check for updates"');
+    expect(step).toContain('$checkUpdates = Wait-Element $prefs "Check for updates" 15');
     const uploadStart = windows.indexOf('      - uses: actions/upload-artifact@v4', start);
     expect(uploadStart).toBeGreaterThan(start);
     expect(uploadStart).toBeLessThan(end);
@@ -1339,54 +1347,48 @@ describe('update chain verification workflow (update-verify.yml)', () => {
     expect(opener).toContain('create_prefs_window');
   });
 
-  it('opens Preferences by expanding the native Help menu — no Ctrl+, SendKeys (dead on Windows)', () => {
-    // Run 43390027355 proved the opener dead: CmdOrCtrl+, only exists in the
-    // macOnly app menu (menu-spec.ts; build_menu_from_spec skips mac_only on
-    // Windows, so the native menu has no Preferences item/accelerator) and
-    // the web keydown handler early-returns on ctrl/meta — SendKeys "^," is
-    // a no-op regardless of focus. The drive must instead expand the Help
-    // menu-bar item and invoke its entries, with the Expand BEFORE the
-    // dropdown-item search (a collapsed Win32 dropdown is not an invokable
-    // descendant of the app window — the old fallback timed out on it).
-    expect(run).not.toContain('SendWait("^,")');
-    const helpFnIdx = run.indexOf('function Open-HelpMenuItem');
-    expect(helpFnIdx, 'Help menu opener helper missing').toBeGreaterThan(0);
-    const helpIdx = run.indexOf('"Help"', helpFnIdx);
-    expect(helpIdx, 'Help menu-bar item lookup missing').toBeGreaterThan(helpFnIdx);
-    const expandIdx = run.indexOf('$pat.Expand()', helpFnIdx);
-    expect(expandIdx, 'menu Expand call missing').toBeGreaterThan(helpIdx);
-    const checkIdx = run.indexOf('Open-HelpMenuItem "Check for updates"');
-    expect(checkIdx, 'Check for updates menu invocation missing').toBeGreaterThan(expandIdx);
+  it('scopes native OS menu bars strictly to macOS so Windows and Linux omit in-window Win32/GTK menu bars', () => {
+    const rust = readFileSync(resolve(ROOT, 'packages/desktop/src-tauri/src/lib.rs'), 'utf-8').replaceAll('\r\n', '\n');
+    expect(rust).toContain('#[cfg(target_os = "macos")]\nuse tauri::menu::{');
+    expect(rust).toContain('#[cfg(target_os = "macos")]\nfn startup_menu(');
+    expect(rust).toContain('#[cfg(target_os = "macos")]\n    let builder = builder.on_menu_event(');
+    expect(rust).toContain('#[cfg(target_os = "macos")]\n#[tauri::command]\nfn set_menu(');
+    expect(rust).toContain('#[cfg(not(target_os = "macos"))]\n#[tauri::command]\nfn set_menu(');
+    const setupStart = rust.indexOf('.setup(|app| {');
+    const setupEnd = rust.indexOf('.on_page_load(', setupStart);
+    expect(setupStart).toBeGreaterThan(0);
+    expect(setupEnd).toBeGreaterThan(setupStart);
+    const setup = rust.slice(setupStart, setupEnd);
+    const cfgIdx = setup.indexOf('#[cfg(target_os = "macos")]');
+    const setMenuIdx = setup.indexOf('app.set_menu(menu)');
+    expect(cfgIdx).toBeGreaterThan(0);
+    expect(setMenuIdx).toBeGreaterThan(cfgIdx);
   });
 
-  it('falls back to the About PathBlender menu entry before declaring the opener failed', () => {
-    // Help > About PathBlender opens the plain Preferences window on desktop
-    // (menuHandlers 'about'); it is the second menu attempt, and the failure
-    // error only fires after both.
-    const checkIdx = run.indexOf('Open-HelpMenuItem "Check for updates"');
-    const aboutIdx = run.indexOf('Open-HelpMenuItem "About PathBlender"');
-    expect(checkIdx).toBeGreaterThan(0);
-    expect(aboutIdx).toBeGreaterThan(checkIdx);
+  it('opens Preferences via the toolbar Preferences button with Ctrl+, fallback — no Win32 Help menu bar', () => {
+    // Windows desktop omits the in-window Win32 menu bar; Preferences is
+    // opened via the WebView toolbar button (accessible name "Preferences",
+    // present in both legacy and no-menubar releases) with Ctrl+, as the
+    // keyboard fallback, then navigates to the Updates tab.
+    expect(run).not.toContain('Open-HelpMenuItem');
+    expect(run).not.toContain('[System.Windows.Automation.ControlType]::MenuBar');
+    const btnIdx = run.indexOf('$prefsBtn = Wait-Element $main "Preferences" 30');
+    expect(btnIdx, 'toolbar Preferences button lookup missing').toBeGreaterThan(0);
+    const invokeIdx = run.indexOf('Invoke-Element $prefsBtn', btnIdx);
+    expect(invokeIdx, 'toolbar Preferences invoke missing').toBeGreaterThan(btnIdx);
+    const shortcutIdx = run.indexOf('SendWait("^,")', invokeIdx);
+    expect(shortcutIdx, 'Ctrl+, fallback missing').toBeGreaterThan(invokeIdx);
     const failIdx = run.indexOf('::error::Preferences window never opened');
-    expect(failIdx).toBeGreaterThan(aboutIdx);
+    expect(failIdx).toBeGreaterThan(shortcutIdx);
+    const updatesTabIdx = run.indexOf('$tab = Wait-Element $prefs "Updates" 30', failIdx);
+    expect(updatesTabIdx, 'Updates tab lookup missing').toBeGreaterThan(failIdx);
+    expect(run.indexOf('Invoke-Element $tab', updatesTabIdx)).toBeGreaterThan(updatesTabIdx);
   });
 
-  it('searches the open dropdown both under the expanded item and under the desktop-root menu popup', () => {
-    // A Win32 menu dropdown is a #32768 popup parented to the DESKTOP root,
-    // not to the app window: the finder must cover the expanded bar item's
-    // subtree AND root's child Menu windows, or a healthy menu looks empty.
-    expect(run).toContain('[System.Windows.Automation.ControlType]::Menu');
-    expect(run).toContain('RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $menuCond)');
-  });
-
-  it('invokes menu items via LegacyIAccessible DoDefaultAction when Invoke is absent, and logs menu discovery', () => {
-    // Win32 menu items sometimes expose only the legacy MSAA pattern; the
-    // item invoker must try Invoke then DoDefaultAction. And because this
-    // workflow forbids screenshot viewing for diagnosis, the discovered
-    // top-level menu names land in the step log AND update-log.txt.
-    expect(run).toContain('LegacyIAccessiblePattern');
-    expect(run).toContain('DoDefaultAction()');
-    expect(run).toMatch(/Log-Line "menu bar: \$\(/);
+  it('logs UIA diagnostics to both console and update-log.txt when opening Preferences or Updates', () => {
+    // Because this workflow forbids screenshot viewing for diagnosis, every
+    // diagnostic line lands in both the step log and update-log.txt.
+    expect(run).toContain('main uia diagnostic:');
     const logFn = run.slice(run.indexOf('function Log-Line'), run.indexOf('function Log-Line') + 400);
     expect(logFn).toContain('Write-Host');
     expect(logFn).toContain('Out-File -FilePath update-log.txt -Append');
@@ -1508,9 +1510,10 @@ describe('Windows service-worker recovery acceptance', () => {
     expect(workflow).toContain('Relaunch the offline app after a graceful close');
     expect(workflow).toContain('CloseMainWindow()');
     expect(workflow).toContain('Import path files');
+    expect(workflow).toContain('Preferences');
     expect(workflow).toContain('second-launch-result.txt');
-    expect(workflow).toContain('$helpDeadline = (Get-Date).AddSeconds(60)');
-    expect(workflow).toContain('$main = Wait-NamedElement $desktop "PathBlender" 1');
+    expect(workflow).toContain('[NativeMenu]::GetMenu');
+    expect(workflow).toContain('$menuHandle -ne [IntPtr]::Zero');
     expect(workflow).toContain('SetForegroundWindow');
   });
 

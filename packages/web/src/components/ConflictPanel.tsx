@@ -87,8 +87,10 @@ export function ConflictPanel({
 
   return <section className="conflict-panel" aria-label={t('conflicts.title')}>
     <div className={`check-summary ${issues ? 'has-issues' : canBeClear ? 'is-clear' : ''}`}>
-      <div className="check-summary-icon"><Icon name={issues ? 'warning' : canBeClear ? 'check' : 'path'} size={24} /></div>
-      <h2>{t(title, { n: issues })}</h2>
+      <div className="check-summary-head">
+        <div className="check-summary-icon"><Icon name={issues ? 'warning' : canBeClear ? 'check' : 'path'} size={19} /></div>
+        <h2>{t(title, { n: issues })}</h2>
+      </div>
       {!issues && isSingle && <p>{t('checks.singleBody')}</p>}
       {needsTwoVisible && <p>{t('checks.pairNeedsTwoBody')}</p>}
       {hidden > 0 && <small>{t('checks.hidden', { checked, hidden })}</small>}
@@ -132,7 +134,6 @@ export function ConflictPanel({
           onChange={(e) => onToleranceChange?.(Number(e.target.value))}
           aria-label={toleranceLabel}
         />
-        <span className="tolerance-value">±{n(toleranceS, 1)} s</span>
       </label>
     )}
     {conflicts.length > 0 && <ul className="conflict-list">{conflicts.map((c) => {

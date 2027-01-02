@@ -68,7 +68,7 @@ const token = (name) => page.evaluate(
   name,
 );
 const welcomeButton = () => page.evaluate(() => {
-  const el = document.querySelector('.start-action-primary .start-action-title');
+  const el = document.querySelector('.start-action-primary .start-icon-badge-solid');
   return el ? getComputedStyle(el).backgroundColor : null;
 });
 
@@ -131,7 +131,7 @@ check('welcome primary fill keeps system blue', blueBtn === 'rgb(10, 132, 255)',
 await loadWith({ accent: 'silver', theme: 'light' });
 const silverBtn = await welcomeButton();
 const silverFg = await page.evaluate(() => {
-  const el = document.querySelector('.start-action-primary .start-action-title');
+  const el = document.querySelector('.start-action-primary .start-icon-badge-solid');
   return el ? getComputedStyle(el).color : null;
 });
 check('welcome primary fill is silver in light too', silverBtn === 'rgb(181, 184, 187)', String(silverBtn));

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { createElement } from 'react';
-import { MenuBar } from '../src/components/MenuBar';
-import type { MenuSection } from '../src/menu-spec';
+import { MenuBar, ToolbarMenu } from '../src/components/MenuBar';
+import type { MenuEntry, MenuSection } from '../src/menu-spec';
 
 const spec: MenuSection[] = [
   {
@@ -70,5 +70,47 @@ describe('web MenuBar', () => {
     expect(fieldA.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(fieldA);
     expect(onCommand).toHaveBeenCalledWith('season-a');
+  });
+});
+
+describe('ToolbarMenu', () => {
+  const items: MenuEntry[] = [
+    { id: 'import', label: 'Import files', kind: 'item', enabled: true, accelerator: 'CmdOrCtrl+O' },
+    { role: 'separator' },
+    { id: 'save', label: 'Save session', kind: 'item', enabled: true, accelerator: 'CmdOrCtrl+S' },
+    { id: 'jump-first-issue', label: 'Jump to First Issue', kind: 'item', enabled: false },
+  ];
+
+  it('opens on click, dispatches enabled commands, ignores disabled items, and closes on Escape', () => {
+    const onCommand = vi.fn();
+    render(createElement(ToolbarMenu, { label: 'File', items, onCommand }));
+    const trigger = screen.getByTestId('toolbar-file-menu');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const disabled = screen.getByRole('menuitem', { name: 'Jump to First Issue' }) as HTMLButtonElement;
+    expect(disabled.disabled).toBe(true);
+    fireEvent.click(disabled);
+    expect(onCommand).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Save session' }));
+    expect(onCommand).toHaveBeenCalledWith('save');
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    // Reopen and close with Escape restores focus to the trigger.
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('supports compact icon mode and end alignment for welcome chrome', () => {
+    render(createElement(ToolbarMenu, { label: 'File', items, onCommand: () => undefined, compact: true, align: 'end' }));
+    const trigger = screen.getByTestId('toolbar-file-menu');
+    expect(trigger).toHaveClass('tool-btn', 'square', 'toolbar-menu-trigger');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toHaveClass('toolbar-menu-panel', 'align-end');
   });
 });

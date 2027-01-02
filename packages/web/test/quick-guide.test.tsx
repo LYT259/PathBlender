@@ -169,8 +169,8 @@ describe('#459 offline guide entries and real composer workflows in App', () => 
       fireEvent.keyDown(document.querySelector('.guide-dialog')!, { key: 'Escape' });
       await waitFor(() => expect(document.querySelector('.guide-dialog')).toBeNull());
 
-      // 3. Help ▸ Quick guide menu item
-      fireEvent.click(screen.getByText('Help', { selector: '.menu-top' }));
+      // 3. Compact toolbar File menu Quick guide item
+      fireEvent.click(screen.getByTestId('toolbar-file-menu'));
       fireEvent.click(screen.getByRole('menuitem', { name: en['menu.userGuide'] }));
       expect(document.querySelector('.guide-dialog')).toBeTruthy();
       expect(fetchSpy).not.toHaveBeenCalled();

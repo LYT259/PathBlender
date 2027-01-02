@@ -113,13 +113,14 @@ describe('desktop menu dispatch', () => {
   });
 });
 
-describe('web menubar (no Tauri)', () => {
+describe('web and non-macOS toolbar file menu (no top menu bar)', () => {
   async function renderWebApp() {
     // Re-evaluate the App module with the flag off (the outer beforeEach
     // already imported it in desktop mode; without the reset the cached
     // module graph would keep IS_DESKTOP = true).
     vi.resetModules();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    document.body.classList.remove('desktop-macos');
     ({ App } = await import('../src/App'));
     render(
       <ThemeProvider>
@@ -128,20 +129,55 @@ describe('web menubar (no Tauri)', () => {
     );
   }
 
-  it('renders a DOM menubar with File|Edit|View|Playback|Help (no native menu exists)', async () => {
+  it('renders no top DOM menu bar and exposes the compact toolbar File menu with save/export disabled on Welcome', async () => {
     await renderWebApp();
-    const tops = Array.from(document.querySelectorAll('.menu-top')).map((el) => el.textContent);
-    expect(tops).toEqual(['File', 'Edit', 'View', 'Playback', 'Help']);
-    // The macOS-only sections stay native-only on desktop builds.
-    expect(tops).not.toContain('PathBlender');
-    expect(tops).not.toContain('Window');
+    expect(document.querySelector('.menu-bar')).toBeNull();
+    expect(document.querySelector('.menu-top')).toBeNull();
+    const trigger = screen.getByTestId('toolbar-file-menu');
+    expect(trigger).toHaveAttribute('aria-label', 'File');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menuitem', { name: 'Save session' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: 'Export Solution Package…' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: 'Export GIF…' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: 'Share nearby (Bluetooth)' })).not.toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
   });
 
-  it('a menu command reaches the shared handler table on the web too', async () => {
+  it('hides the toolbar File menu on macOS desktop where the global OS menu bar owns File', async () => {
+    document.body.classList.add('desktop-macos');
+    try {
+      renderDesktopApp();
+      await waitFor(() => expect(document.querySelector('header')).toBeTruthy());
+      expect(document.querySelector('.menu-bar')).toBeNull();
+      expect(screen.queryByTestId('toolbar-file-menu')).toBeNull();
+      // Native macOS menu handles ⌘S; window keydown must not double-fire save.
+      await importStraightRun();
+      fireEvent.keyDown(window, { key: 's', metaKey: true });
+      expect(download.saveText).not.toHaveBeenCalled();
+    } finally {
+      document.body.classList.remove('desktop-macos');
+    }
+  });
+
+  it('shows the compact toolbar File menu with Updates on non-macOS desktop and routes Ctrl+, to open_preferences', async () => {
+    document.body.classList.remove('desktop-macos');
+    renderDesktopApp();
+    await waitFor(() => expect(document.querySelector('header')).toBeTruthy());
+    expect(document.querySelector('.menu-bar')).toBeNull();
+    const trigger = screen.getByTestId('toolbar-file-menu');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menuitem', { name: 'Check for updates' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.keyDown(window, { key: ',', code: 'Comma', ctrlKey: true });
+    await waitFor(() => expect(native.invoke).toHaveBeenCalledWith('open_preferences'));
+  });
+
+  it('a toolbar File menu command reaches the shared handler table on the web', async () => {
     await renderWebApp();
     await importStraightRun();
-    fireEvent.click(screen.getByText('File', { selector: '.menu-top' }));
-    fireEvent.click(screen.getByText('Save session'));
+    fireEvent.click(screen.getByTestId('toolbar-file-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Save session' }));
     await waitFor(() => expect(download.saveText).toHaveBeenCalled());
   });
 });

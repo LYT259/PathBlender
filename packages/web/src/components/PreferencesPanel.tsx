@@ -368,22 +368,28 @@ export function PreferencesPanel({ desktop, onClose, onColorblindSaved, initialS
               <LanguagePicker value={language} onChange={setLanguageDraft} labelledBy={`${id}-language-label`} />
             </div>
           </div>
-          <fieldset className="preferences-appearance"><legend>{t('prefs.theme')}</legend>
-            <div className="preferences-theme-options">
-              {(['system', 'light', 'dark'] as const).map((choice) => <label key={choice} className="preferences-theme-choice">
-                <input type="radio" name={`${id}-theme`} value={choice} checked={theme === choice} onChange={() => setThemeDraft(choice)} />
-                <span className={`preferences-theme-preview ${choice}`} aria-hidden="true"><i /><b /><b /></span>
-                <span>{t(`theme.${choice}`)}</span>
-              </label>)}
-            </div>
-          </fieldset>
+          <div className="preferences-group preferences-appearance-group preferences-theme-group">
+            <fieldset className="preferences-appearance"><legend>{t('prefs.theme')}</legend>
+              <div className="preferences-theme-options">
+                {(['system', 'light', 'dark'] as const).map((choice) => <label key={choice} className="preferences-theme-choice">
+                  <input type="radio" name={`${id}-theme`} value={choice} checked={theme === choice} onChange={() => setThemeDraft(choice)} />
+                  <span className={`preferences-theme-preview ${choice}`} aria-hidden="true"><i /><b /><b /></span>
+                  <span>{t(`theme.${choice}`)}</span>
+                </label>)}
+              </div>
+            </fieldset>
+          </div>
           <AccentPicker value={accentValue} onChange={setAccentDraft} />
-          {desktop && <IconAppearancePicker value={icon} onChange={setIconDraft}
-            style={iconStyleValue} onStyleChange={setIconStyleDraft} />}
-          <label className="preferences-setting preferences-checkbox">
-            <span>{t('prefs.colorblind')}</span>
-            <input type="checkbox" checked={colorblind} onChange={(e) => setColorblindDraft(e.target.checked)} />
-          </label>
+          {desktop && <div className="preferences-group preferences-appearance-group preferences-icon-group">
+            <IconAppearancePicker value={icon} onChange={setIconDraft}
+              style={iconStyleValue} onStyleChange={setIconStyleDraft} />
+          </div>}
+          <div className="preferences-group preferences-colorblind-group">
+            <label className="preferences-setting preferences-checkbox">
+              <span>{t('prefs.colorblind')}</span>
+              <input type="checkbox" checked={colorblind} onChange={(e) => setColorblindDraft(e.target.checked)} />
+            </label>
+          </div>
         </>}
         {section === 'controls' && <>
           <div className="preferences-group preferences-units-group">

@@ -228,10 +228,10 @@ const waitCached = (page, base, test, ms) => waitFor('cached', async () => (test
 /** Everything the app reaches for on its own: warmed build assets plus the 3D models its hidden canvas loads. */
 const lazySettled = (paths) => paths.some((p) => /assets\/welcome-example-/.test(p)) && paths.some((p) => /\/fields3d\//.test(p));
 
-/** Wait until the app is up: menu bar plus either the welcome screen or a restored session. */
+/** Wait until the app is up: workspace toolbar plus either the welcome screen or a restored session. */
 async function appUp(page, base, what) {
   await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 20000 });
-  await page.waitForSelector('.menu-bar', { timeout: 15000 });
+  await page.waitForSelector('header.workspace-toolbar', { timeout: 15000 });
   await Promise.race([
     page.waitForSelector('.welcome-import', { timeout: 15000 }),
     page.waitForSelector('.robot-library-row', { timeout: 15000 }),
@@ -242,7 +242,7 @@ async function appUp(page, base, what) {
 // ------------------------------------------------------------ scenarios ---
 async function importAndPlay(page, s, label) {
   const before = await page.locator('.robot-library-row').count();
-  await page.locator('.menu-bar .menu-top').first().click();
+  await page.getByTestId('toolbar-file-menu').click();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: 10000 }),
     page.locator('.menu-panel').getByRole('menuitem', { name: 'Import files', exact: true }).click(),
@@ -408,8 +408,8 @@ async function scenario(mount) {
       let navigated = true;
       try { await fp.goto(`${origin}${OTHER}`, { waitUntil: 'domcontentloaded', timeout: 15000 }); } catch { navigated = false; }
       const title = navigated ? await fp.title().catch(() => '') : '';
-      const menu = navigated ? await fp.locator('.menu-bar').count() : 0;
-      check('offline: navigating to another same-origin app never renders PathBlender', !/PathBlender/i.test(title) && menu === 0, navigated ? `title "${title}", menu bar ${menu}` : 'navigation failed (expected offline)');
+      const toolbar = navigated ? await fp.locator('header.workspace-toolbar').count() : 0;
+      check('offline: navigating to another same-origin app never renders PathBlender', !/PathBlender/i.test(title) && toolbar === 0, navigated ? `title "${title}", toolbar ${toolbar}` : 'navigation failed (expected offline)');
       await fp.close();
     });
     await step('offline reopen: isolation and data', async () => {
@@ -521,7 +521,7 @@ async function desktopGate(mount) {
     // before React runs), and the gate answers before anything is registered.
     await page.goto(srv.base, { waitUntil: 'domcontentloaded', timeout: 20000 });
     await wait(2500);
-    const rendered = await page.locator('.menu-bar').count();
+    const rendered = await page.locator('header.workspace-toolbar').count();
     const regs = await page.evaluate(() => navigator.serviceWorker.getRegistrations().then((r) => r.map((x) => x.active?.scriptURL ?? x.installing?.scriptURL)));
     check('the desktop shell never registers the worker', Array.isArray(regs) && regs.length === 0, `${JSON.stringify(regs)}, page rendered: ${rendered > 0}${d.pageerrors.length ? `, page errors: ${d.pageerrors[0].slice(0, 120)}` : ''}`);
     check('the desktop shell never even requests sw.js', !srv.log.some((r) => r.path === `${mount}sw.js`), `${srv.log.filter((r) => r.path.endsWith('sw.js')).length} sw.js request(s)`);
@@ -597,7 +597,7 @@ async function bringUp(ctx, base) {
   const s = sink();
   const page = await openPage(ctx, s);
   await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 20000 });
-  await page.waitForSelector('.menu-bar', { timeout: 15000 });
+  await page.waitForSelector('header.workspace-toolbar', { timeout: 15000 });
   const controlled = await waitControlled(page, 30000);
   let info = null;
   await waitFor('shell cached', async () => {
@@ -623,11 +623,11 @@ async function offlineOpen(ctx, base) {
   }
   let facts = null;
   if (status === 200) {
-    await page.waitForSelector('.menu-bar', { timeout: 15000 }).catch(() => {});
+    await page.waitForSelector('header.workspace-toolbar', { timeout: 15000 }).catch(() => {});
     facts = await page.evaluate(() => ({
       deploy: document.querySelector('meta[name="pb-deploy"]')?.content ?? null,
       build: document.querySelector('meta[name="pb-build"]')?.content ?? null,
-      menu: !!document.querySelector('.menu-bar'),
+      toolbar: !!document.querySelector('header.workspace-toolbar'),
     })).catch(() => null);
   }
   const doc = s.responses.find((r) => r.url === base);
@@ -644,8 +644,8 @@ async function offlineRound(ctx, srv, builds, label) {
     const r = await offlineOpen(ctx, `${srv.origin}${mount}`);
     check(`${label} offline: ${mount} opens with HTTP 200`, r.status === 200, r.error ? `navigation failed: ${r.error}` : `HTTP ${r.status}`);
     check(`${label} offline: ${mount} gets its own document (deployment ${mount}, build ${build})`, r.facts?.deploy === mount && r.facts?.build === build, JSON.stringify(r.facts));
-    check(`${label} offline: ${mount} comes up, answered from Cache Storage`, !!r.facts?.menu && r.doc?.fromServiceWorker === true && r.js?.fromServiceWorker === true && /javascript/.test(r.js?.type ?? ''),
-      `menu bar: ${!!r.facts?.menu}; document ${r.doc ? `${r.doc.status} from worker: ${r.doc.fromServiceWorker}` : 'not seen'}; script ${r.js ? `${r.js.status} ${r.js.type} from worker: ${r.js.fromServiceWorker}` : 'not seen'}`);
+    check(`${label} offline: ${mount} comes up, answered from Cache Storage`, !!r.facts?.toolbar && r.doc?.fromServiceWorker === true && r.js?.fromServiceWorker === true && /javascript/.test(r.js?.type ?? ''),
+      `toolbar: ${!!r.facts?.toolbar}; document ${r.doc ? `${r.doc.status} from worker: ${r.doc.fromServiceWorker}` : 'not seen'}; script ${r.js ? `${r.js.status} ${r.js.type} from worker: ${r.js.fromServiceWorker}` : 'not seen'}`);
   }
   await ctx.setOffline(false);
   // The browser's own worker-script update check runs outside the context's

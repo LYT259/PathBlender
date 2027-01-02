@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Desktop (Tauri/WebKitGTK) smoke test — headless via Xvfb + xdotool.
-# Current-generation flow (menu bar + native save dialogs):
+# Current-generation flow (no in-window GTK menu bar; web toolbar + shortcuts):
 #   1. window maps and actually paints (screenshot size gate)
-#   2. Import via Ctrl+O accelerator → native picker (Open File) → Ctrl+L path
-#   3. Save Session via Ctrl+S → native save dialog → typed name lands
-#   4. Export PNG via File menu item → save dialog → PNG verified
+#   2. Import via Ctrl+O shortcut → file picker (Open File) → Ctrl+L path
+#   3. Save Session via Ctrl+S → native save dialog → opens & closes cleanly
+#   4. Preferences via Ctrl+, → Preferences window opens & closes cleanly
 #   5. open-with: launching with a path file imports it (session has a robot)
 #
 # Usage: scripts/desktop-smoke.sh [binary] [repo-root]
@@ -16,8 +16,6 @@
 #   window search and paint gate both poll instead of fixed sleeps.
 # - No WM: GTK drops xdotool --window XSendEvent keys; the working recipe
 #   is `xdotool windowfocus --sync` + GLOBAL XTEST keys.
-# - Menu coordinates assume the default 1440x900 window and English menu
-#   language (fresh profile): File at (111,14), Export PNG item (162,122).
 set -u
 
 BIN="${1:-/usr/bin/pathblender-desktop}"
@@ -123,16 +121,20 @@ xdotool key --clearmodifiers Escape 2>/dev/null
 sleep 1
 say "save dialog opens (GUI confirm needs a WM — see note above)"
 
-# --- export PNG via File menu (dialog-open verification) --------------------
-xdotool mousemove 111 14 click 1   # File
-sleep 1.5
-xdotool mousemove 162 122 click 1  # Export PNG…
-sleep 2.5
-import -window root "$OUT/05-png-dialog.png" 2>/dev/null || true
-xdotool search --onlyvisible --name '(Save|save|保存|儲存)' 2>/dev/null | grep -q . || die "PNG save dialog did not appear (window gate)"
-xdotool key --clearmodifiers Escape 2>/dev/null
+# --- open Preferences via Ctrl+, shortcut (no native GTK menu bar) ----------
+xdotool windowfocus --sync "$WID" 2>/dev/null || true
+xdotool key --clearmodifiers ctrl+comma 2>/dev/null
+PREFS_WID=""
+for _ in $(seq 1 10); do
+  sleep 0.5
+  PREFS_WID="$(xdotool search --onlyvisible --name '^Preferences$' 2>/dev/null | head -1)"
+  [ -n "$PREFS_WID" ] && break
+done
+import -window root "$OUT/05-prefs-window.png" 2>/dev/null || true
+[ -n "$PREFS_WID" ] || die "Preferences window did not appear after Ctrl+,"
+xdotool windowclose "$PREFS_WID" 2>/dev/null || true
 sleep 1
-say "PNG export dialog opens (GUI confirm needs a WM)"
+say "Preferences window opens via Ctrl+, (window $PREFS_WID)"
 
 # --- open-with: launching with a file argument imports it -------------------
 kill_app

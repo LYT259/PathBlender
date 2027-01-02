@@ -2,7 +2,7 @@
    HOOT import flow dialog's sizing and body rhythm (Task 11 brief: reuse
    only — same width, same flex gap, same existing tokens). */
 
-.ble-share-dialog {
+.prefs-modal.ble-share-dialog {
   width: min(520px, calc(100vw - 32px));
 }
 
@@ -12,12 +12,20 @@
   gap: 10px;
 }
 
-.ble-share-heading {
+.prefs-modal.ble-share-dialog .ble-share-heading {
   margin: 0;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  opacity: 0.7;
+  color: var(--fg-dim);
+}
+
+.ble-share-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .ble-share-error {
@@ -27,9 +35,9 @@
 }
 
 .ble-share-hint {
-  font-size: 13px;
+  font-size: 12.5px;
   margin: 0;
-  opacity: 0.7;
+  color: var(--fg-dim);
 }
 
 .ble-share-devices {
@@ -42,7 +50,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-block-start: 6px;
 }
 
 .ble-share-progress {

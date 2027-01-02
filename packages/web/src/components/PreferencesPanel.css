@@ -1,35 +1,40 @@
-.prefs-modal.preferences-dialog { width: 780px; height: 540px; padding: 0; overflow: hidden; }
+.prefs-modal.preferences-dialog { width: min(780px, calc(100vw - 48px)); height: min(560px, calc(100dvh - 48px)); padding: 0; overflow: hidden; }
 .preferences-panel { display: grid; grid-template-columns: 176px minmax(0, 1fr); width: 100%; height: 100%; min-height: 0; text-align: start; color: var(--fg); }
-.preferences-sidebar { padding: 26px 12px; background: var(--material); border-inline-end: 1px solid var(--border); }
-.preferences-sidebar h1 { font-size: 13px; line-height: 1.5; font-weight: 600; margin: 0 12px 22px; color: var(--fg-dim); }
+.preferences-sidebar { padding: 22px 12px; background: var(--material); border-inline-end: 1px solid var(--border); }
+.preferences-sidebar h1 { font-size: 13px; line-height: 1.5; font-weight: 600; margin: 0 12px 18px; color: var(--fg-dim); }
 .preferences-nav { display: flex; flex-direction: column; gap: 4px; }
-.preferences-nav button { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 8px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; text-align: start; }
+.preferences-nav button { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 7px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; text-align: start; }
 .preferences-nav button:hover { background: var(--hover); }
 .preferences-nav button[aria-selected='true'] { background: var(--accent); color: var(--accent-fg); font-weight: 500; }
 .preferences-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
-.preferences-content { flex: 1; min-height: 0; overflow: auto; padding: 28px 28px 20px; border-radius: 12px; }
+.preferences-content { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 18px; border-radius: 12px; }
 :where(html.kbd-nav) .preferences-content:focus { outline-offset: -3px; }
-.preferences-heading { margin-bottom: 24px; }
-.preferences-heading h2 { font-size: 22px; font-weight: 650; line-height: 1.3; letter-spacing: -.025em; margin: 0 0 8px; }
-.preferences-heading p { font-size: 12px; color: var(--fg-dim); line-height: 1.6; margin: 0; }
+.preferences-heading { margin-block-end: 14px; }
+.preferences-heading h2 { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.025em; margin: 0; }
+.preferences-heading p { font-size: 12px; color: var(--fg-dim); line-height: 1.6; margin: 6px 0 0; }
 .preferences-group { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.preferences-setting { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 60px; padding: 14px 16px; }
+.preferences-appearance-group { margin-block-start: 12px; padding: 12px 16px 14px; overflow: visible; }
+.preferences-colorblind-group { margin-block-start: 12px; }
+.preferences-colorblind-group .preferences-checkbox { min-height: 46px; padding: 10px 16px; }
+.preferences-colorblind-group .preferences-checkbox > span { font-size: 13px; font-weight: 500; }
+.preferences-setting { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 50px; padding: 10px 16px; }
 .preferences-setting > span { font-weight: 500; }
 .preferences-setting select { max-width: 100%; min-height: 32px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--btn-bg); color: var(--fg); font: inherit; font-size: 12px; }
 .preferences-setting-description { margin: 0; padding: 0 16px 16px; color: var(--fg-dim); font-size: 12px; line-height: 1.65; }
-.preferences-appearance { margin: 24px 0 0; padding: 0; border: 0; min-width: 0; }
-.preferences-appearance legend { font-weight: 500; margin-bottom: 12px; }
+.preferences-appearance { margin: 16px 0 0; padding: 0; border: 0; min-width: 0; }
+.preferences-appearance-group .preferences-appearance { margin: 0; }
+.preferences-appearance legend { font-size: 13px; font-weight: 500; margin-block-end: 10px; padding: 0; }
 .preferences-theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.preferences-theme-choice { position: relative; display: flex; flex-direction: column; align-items: center; gap: 9px; cursor: pointer; font-size: 12px; color: var(--fg-dim); }
+.preferences-theme-choice { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; color: var(--fg-dim); }
 .preferences-theme-choice input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
 /* The overlay radio paints no ring of its own — the sibling preview carries
    the focus ring (focus-audit 2026-10-07: square ghost ring on the input). */
 :where(html.kbd-nav) .preferences-theme-choice input:focus-visible { outline: none; }
 .preferences-theme-choice > span { pointer-events: none; }
-.preferences-theme-preview { display: block; position: relative; width: 100%; height: 72px; overflow: hidden; border: 1px solid #c8c8cf; border-radius: 7px; background: #fff; }
+.preferences-theme-preview { display: block; position: relative; width: 100%; height: 60px; overflow: hidden; border: 1px solid #c8c8cf; border-radius: 7px; background: #fff; }
 .preferences-theme-preview i { position: absolute; inset: 0 auto 0 0; width: 25%; background: #e8e8ed; border-right: 1px solid #d6d6dc; }
-.preferences-theme-preview b { position: absolute; top: 16px; left: 36%; right: 12%; height: 8px; border-radius: 3px; background: #e8e8ed; }
-.preferences-theme-preview b:last-child { top: 34px; right: 26%; height: 6px; }
+.preferences-theme-preview b { position: absolute; top: 14px; left: 36%; right: 12%; height: 7px; border-radius: 3px; background: #e8e8ed; }
+.preferences-theme-preview b:last-child { top: 29px; right: 26%; height: 6px; }
 .preferences-theme-preview.dark { background: #232326; border-color: #55555e; }
 .preferences-theme-preview.dark i, .preferences-theme-preview.dark b { background: #414148; border-color: #55555e; }
 .preferences-theme-preview.system { background: linear-gradient(90deg, #fff 50%, #232326 50%); }
@@ -49,6 +54,9 @@
 .preferences-product-text > span { font-size: 13px; color: var(--fg); }
 .preferences-product .btn { margin-top: 8px; }
 .preferences-copy-status { min-height: 18px; margin: 0; color: var(--fg-dim); font-size: 11px; }
+.preferences-panel .preferences-content > aside { margin-block-start: 16px; padding: 12px 14px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px; }
+.preferences-panel .preferences-content > aside h3 { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; letter-spacing: 0; color: var(--fg); }
+.preferences-panel .preferences-content > aside p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--fg-dim); }
 .preferences-history { margin-top: 22px; }
 .preferences-panel .preferences-history h3 { margin: 0 0 12px; font-size: 13px; font-weight: 600; letter-spacing: 0; }
 .preferences-history ol { list-style: none; padding: 0; margin: 0; }
@@ -98,14 +106,14 @@
 }
 
 /* App-icon previews use the same radio affordance as interface appearance. */
-.preferences-icon-appearance { margin-bottom: 24px; }
+.preferences-icon-appearance { margin: 0; }
 .preferences-icon-subgroup { min-width: 0; margin: 0; padding: 0; border: 0; }
-.preferences-icon-subgroup + .preferences-icon-subgroup { margin-block-start: 20px; }
-.preferences-icon-subgroup legend { font-size: 12px; color: var(--fg-dim); font-weight: 400; }
+.preferences-icon-subgroup + .preferences-icon-subgroup { margin-block-start: 14px; }
+.preferences-icon-subgroup legend { font-size: 12px; color: var(--fg-dim); font-weight: 400; margin-block-end: 8px; }
 .preferences-icon-style-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 /* A neutral stage keeps both the white and black tile silhouettes visible. */
 .preferences-icon-subgroup .preferences-icon-preview { background: var(--hover); }
-.preferences-icon-preview { display: grid; place-items: center; position: relative; width: 100%; height: 80px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-panel); }
+.preferences-icon-preview { display: grid; place-items: center; position: relative; width: 100%; height: 72px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-panel); }
 .preferences-icon-preview img { display: block; object-fit: contain; }
 .preferences-icon-pair { position: relative; width: 78px; height: 60px; }
 .preferences-icon-pair img { position: absolute; inset-block-start: 0; inset-inline-start: 0; }
@@ -114,8 +122,10 @@
 :where(html.kbd-nav) .preferences-theme-choice input:focus-visible + .preferences-icon-preview { outline: 3px solid var(--focus-ring); outline-offset: 3px; }
 .preferences-icon-hint { margin: 12px 0 0; font-size: 12px; line-height: 1.65; color: var(--fg-dim); }
 
-.preferences-units-group { margin-bottom: 16px; }
-.preferences-mouse-group { margin-block: 0 16px; }
+.preferences-units-group { margin-bottom: 10px; }
+.preferences-mouse-group { margin-block: 0; }
+.preferences-units-group .preferences-setting,
+.preferences-mouse-group > .preferences-setting { min-height: 44px; padding: 8px 16px; }
 /* Custom-scheme assignment rows (Onshape's settings-table shape): one row
    per drag button, label + action select — same rhythm as the presets'
    shortcut table. Modifier combos are stated, not edited. */
@@ -129,7 +139,7 @@
 :where(html.kbd-nav) .preferences-mouse-custom-select:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .preferences-mouse-custom .preferences-setting-description { padding: 0; }
 .preferences-mouse-custom-reset { min-height: 30px; font-size: 12px; }
-.mouse-controls-diagram { position: relative; width: calc(100% - 32px); max-width: 400px; margin: 0 auto 12px; aspect-ratio: 2 / 1; }
+.mouse-controls-diagram { position: relative; width: calc(100% - 32px); max-width: 312px; margin: 0 auto 4px; aspect-ratio: 2 / 1; }
 .mouse-controls-drawing { display: block; width: 100%; height: 100%; }
 /* The shell follows the interface theme; the logo keeps its independent icon preference. */
 .mouse-shell { fill: #181617; stroke: var(--fg-dim); stroke-width: 1.5; }
@@ -147,7 +157,7 @@
 .mouse-callout-left, .mouse-callout-middle { left: 0; text-align: end; }
 .mouse-callout-right, .mouse-callout-wheel { right: 0; text-align: start; }
 .preferences-mouse-details { border-top: 1px solid var(--border); padding: 0 16px; font-size: 12px; }
-.preferences-mouse-details summary { padding-block: 11px; color: var(--fg-dim); cursor: pointer; }
+.preferences-mouse-details summary { padding-block: 8px; color: var(--fg-dim); cursor: pointer; }
 .preferences-mouse-details summary:hover { color: var(--fg); }
 :where(html.kbd-nav) .preferences-mouse-details summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .preferences-mouse-table { display: grid; padding-bottom: 12px; }
@@ -156,12 +166,12 @@
 .preferences-mouse-row span { color: var(--fg-dim); }
 .preferences-mouse-row strong { color: var(--fg); font-weight: 500; text-align: end; overflow-wrap: anywhere; }
 .preferences-mouse-options { border-top: 1px solid var(--border); padding-inline: 16px; }
-.preferences-checkbox { cursor: pointer; flex-wrap: nowrap; min-height: 42px; padding: 9px 0; font-size: 12px; line-height: 1.5; }
+.preferences-checkbox { cursor: pointer; flex-wrap: nowrap; min-height: 36px; padding: 6px 0; font-size: 12px; line-height: 1.5; }
 .preferences-checkbox + .preferences-checkbox { border-top: 1px solid var(--border); }
 .preferences-checkbox > span { font-weight: 400; }
-.preferences-checkbox input { appearance: none; position: relative; flex: none; width: 28px; height: 17px; margin: 0; border: 0; border-radius: 9px; background: var(--seg-bg); box-shadow: inset 0 0 0 1px var(--border); cursor: pointer; }
-.preferences-checkbox input::after { content: ''; position: absolute; width: 13px; height: 13px; top: 2px; inset-inline-start: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; }
-.preferences-checkbox input:checked { background: var(--accent); }
+.preferences-checkbox input { appearance: none; position: relative; flex: none; width: 28px; height: 17px; margin: 0; border: 0; border-radius: 9px; background: var(--seg-bg); box-shadow: inset 0 0 0 1px var(--border); cursor: pointer; transition: background-color 150ms ease, box-shadow 150ms ease; }
+.preferences-checkbox input::after { content: ''; position: absolute; width: 13px; height: 13px; top: 2px; inset-inline-start: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: inset-inline-start 150ms ease; }
+.preferences-checkbox input:checked { background: var(--accent); box-shadow: inset 0 0 0 1px transparent; }
 .preferences-checkbox input:checked::after { inset-inline-start: 13px; }
 :where(html.kbd-nav) .preferences-checkbox input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
 /* No top padding here: the setting row above already carries 14px of bottom
@@ -180,12 +190,54 @@
 
 .mouse-scroll-arrows { fill: none; stroke: var(--accent-text); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* Accent swatches (2026-10-17): the same radio affordance as the appearance
-   and icon groups — checked outline + label weight, never color alone. The
-   fill comes inline from the fixed base chip (AccentPicker), so the swatch
-   keeps a border for the light silver plate on light backgrounds. */
-/* Five options read best as a 2-column grid. */
-.preferences-accent-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.preferences-accent-swatch { display: block; width: 100%; height: 40px; border: 1px solid var(--border); border-radius: 7px; }
-.preferences-theme-choice input:checked + .preferences-accent-swatch { outline: 2px solid var(--accent-text); outline-offset: 3px; }
-:where(html.kbd-nav) .preferences-theme-choice input:focus-visible + .preferences-accent-swatch { outline: 3px solid var(--focus-ring); outline-offset: 3px; }
+/* Accent swatches (2026-10-17, compact 5-column chip row): single horizontal
+   row of pill/card swatch chips inside a .preferences-group card so all
+   General settings fit cleanly above the fold. Selection pairs an explicit
+   active border, tinted chip surface, heavier label, and swatch checkmark
+   icon (never color alone). */
+.preferences-accent-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.preferences-accent-choice { position: relative; display: block; min-width: 0; cursor: pointer; }
+.preferences-accent-choice input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+:where(html.kbd-nav) .preferences-accent-choice input:focus-visible { outline: none; }
+.preferences-accent-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 32px;
+  padding-inline: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  pointer-events: none;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.preferences-accent-choice:hover .preferences-accent-chip { background: var(--hover); color: var(--fg); }
+.preferences-accent-swatch {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent);
+}
+.preferences-accent-swatch .ui-icon { stroke-width: 2.8; }
+.preferences-accent-label { font-size: 11.5px; font-weight: 500; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preferences-accent-choice input:checked + .preferences-accent-chip {
+  border-color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+  background: var(--accent-dim);
+  color: var(--fg);
+}
+.preferences-accent-choice input:checked + .preferences-accent-chip .preferences-accent-label { font-weight: 600; }
+:where(html.kbd-nav) .preferences-accent-choice input:focus-visible + .preferences-accent-chip { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .preferences-accent-options { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preferences-checkbox input,
+  .preferences-checkbox input::after,
+  .preferences-accent-chip { transition: none; }
+}

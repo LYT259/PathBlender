@@ -69,7 +69,7 @@ describe('viewer build session gate', () => {
     mode.viewerOnly = true;
     render(<App />);
 
-    fireEvent.click(screen.getByText('File', { selector: '.menu-top' }));
+    fireEvent.click(screen.getByTestId('toolbar-file-menu'));
     expect(screen.getByText('Open saved session', { selector: '.menu-item-label' })).toBeInTheDocument();
     for (const label of ['Save session', 'Export Solution Package…', 'Export GIF…', 'Share nearby (Bluetooth)']) {
       expect(screen.queryByText(label, { selector: '.menu-item-label' })).toBeNull();

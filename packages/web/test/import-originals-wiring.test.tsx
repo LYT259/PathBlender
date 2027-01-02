@@ -297,8 +297,9 @@ describe('import originals strict ownership wiring (#432/#437)', () => {
       expect(team1Settings).toHaveLength(1);
       expect(Buffer.from(await inflateEntry(team1Settings[0]!))).toEqual(settingsBytesB);
 
-      // Remove selected slot (Pickup) via Edit ▸ Remove Selected Team (menu).
-      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      // Remove selected slot (Pickup) via the robot card's context menu.
+      const selectedRow = document.querySelector<HTMLElement>('.robot-library-row.is-selected')!;
+      fireEvent.contextMenu(selectedRow);
       fireEvent.click(screen.getByRole('menuitem', { name: /Remove/i }));
       await waitFor(() => expect(document.querySelectorAll('.robot-library-row')).toHaveLength(1));
 

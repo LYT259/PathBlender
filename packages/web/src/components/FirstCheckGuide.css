@@ -1,11 +1,83 @@
-/* Shares the existing guide/checklist rhythm and theme; no new palette/motion. */
-.first-check-guide { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--bg-panel); font-size: 12px; line-height: 1.5; }
-.first-check-guide header, .first-check-guide header > div, .first-check-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.first-check-guide header { justify-content: space-between; }
-.first-check-guide h3 { font-size: inherit; margin: 8px 0 4px; }
-.first-check-guide p { margin: 4px 0 8px; }
-.first-check-note { color: var(--fg-dim); }
-.first-check-guide .project-support { margin-top: 10px; }
+/* Guided first-check surface: inherits theme & accent tokens with logical CSS. */
+.first-check-guide {
+  padding-block: 11px 12px;
+  padding-inline: 14px;
+  border-block-end: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.first-check-guide header,
+.first-check-guide header > div,
+.first-check-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.first-check-guide header {
+  justify-content: space-between;
+}
+.first-check-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.first-check-heading strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.first-check-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.first-check-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.first-check-dot {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 150ms ease;
+}
+.first-check-dot.is-done {
+  background: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.first-check-dot.is-current {
+  background: var(--accent);
+}
+.first-check-guide h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-block: 8px 3px;
+  margin-inline: 0;
+}
+.first-check-guide p {
+  margin-block: 3px 8px;
+  margin-inline: 0;
+}
+.first-check-note {
+  color: var(--fg-dim);
+  font-size: 11.5px;
+}
+.first-check-guide .project-support {
+  margin-block-start: 10px;
+}
 /* In the teaching flow, keep the actual guide and field above the two panels
    on narrow screens. Both panels remain reachable by scrolling. */
 @media (max-width: 900px) {

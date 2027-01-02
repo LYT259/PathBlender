@@ -69,8 +69,8 @@ import { withColorblindPalette } from './session-colors';
 import { loadAutosave, readSessionUi, saveAutosave } from './autosave';
 import { saveText, saveBytes } from './download';
 import { buildSolutionPackage } from './solution-package';
-import { buildMenuSpec, menuCommandIds, menuSpecPayload } from './menu-spec';
-import { MenuBar } from './components/MenuBar';
+import { buildMenuSpec, buildToolbarMenuItems, menuCommandIds, menuSpecPayload } from './menu-spec';
+import { ToolbarMenu } from './components/MenuBar';
 import { APP_VERSION } from './version-info';
 import { fieldImageFor } from './field-images';
 import { FIELD3D_MODELS } from './field3d-models';
@@ -1260,18 +1260,31 @@ function AppBody() {
     );
   }, [sessionRobots, fieldId, field, checkConditions, selectedId, t, playbackRange]);
 
-  // ⌘Z / Ctrl+Z undo, Shift = redo (restored 2026-10-04). Ignored while an
-  // input, select, textarea or modal owns focus, so typing stays untouched.
+  const macDesktop = IS_DESKTOP && (
+    document.body.classList.contains('desktop-macos')
+    || /Macintosh/.test(navigator.userAgent)
+  );
+
+  // ⌘Z / Ctrl+Z undo, Shift+Z or Ctrl+Y = redo (restored 2026-10-04). Ignored
+  // while an input, select, textarea or modal owns focus, and skipped on macOS
+  // desktop where the native menu bar claims ⌘Z / ⇧⌘Z via pb-menu-*.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (macDesktop || e.isComposing || e.altKey || (!e.metaKey && !e.ctrlKey)) return;
       const element = e.target instanceof Element ? e.target : null;
-      if ((!e.metaKey && !e.ctrlKey) || e.key.toLowerCase() !== 'z' || e.altKey || element?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') || document.querySelector('[aria-modal="true"]')) return;
-      e.preventDefault();
-      if (e.shiftKey) redoSession(); else undoSession();
+      if (element?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') || document.querySelector('[aria-modal="true"]')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redoSession(); else undoSession();
+      } else if (k === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        redoSession();
+      }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [undoSession, redoSession]);
+  }, [macDesktop, undoSession, redoSession]);
 
   // Workspace keyboard shortcuts (2026-10-06 keyboard pass). Scopes:
   // letters/digits act on the workspace only when no text field owns them,
@@ -1899,7 +1912,7 @@ function AppBody() {
     if (target) jumpToIssue(target.time, target.robotIds);
   };
 
-  const menuSpec = useMemo(() => buildMenuSpec({
+  const menuCtx = useMemo(() => ({
     t: tr,
     robotsCount: robots.length,
     hasSelection: !!selectedId && sourceRobots.some((r) => r.trajectory.id === selectedId),
@@ -1925,6 +1938,8 @@ function AppBody() {
     inAppUpdatesSupported: updateSupport?.supported,
     hasExample,
   }), [tr, robots.length, selectedId, sourceRobots, selectedRobot, composerOpen, canUndo, canRedo, view3D, field3dAvailable, alliance, fieldId, fieldVariant, field, fieldStyle, showHeatmap, playback.playing, playback.speed, playbackRange, issueCount, hasExample, updateSupport]);
+  const menuSpec = useMemo(() => buildMenuSpec(menuCtx), [menuCtx]);
+  const toolbarMenuItems = useMemo(() => buildToolbarMenuItems(menuCtx), [menuCtx]);
 
   // The full menu action table — one entry per menu-spec id. The web MenuBar
   // calls runMenuCommand directly; the desktop shell dispatches pb-menu-<id>
@@ -2013,15 +2028,25 @@ function AppBody() {
     return () => clearTimeout(id);
   }, [menuSpec]);
 
-  // Web keyboard shortcuts mirroring the desktop accelerators (on desktop
-  // the native menu claims these keys, so the keydown never fires there).
+  // Cross-platform keyboard shortcuts for hosts without an OS-level menu bar
+  // (Web, Windows desktop, Linux desktop). macOS desktop skips this so native
+  // global menu accelerators never double-fire.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (!e.metaKey && !e.ctrlKey) return;
+      if (macDesktop || e.isComposing || e.altKey || (!e.metaKey && !e.ctrlKey)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       const k = e.key.toLowerCase();
-      if (k === 's') { e.preventDefault(); saveSession(); }
-      else if (k === 'o') { e.preventDefault(); openImport(); }
-      else if (k === '0') {
+      if (k === 's' && !e.shiftKey) {
+        e.preventDefault();
+        saveSession();
+      } else if (k === 'o') {
+        e.preventDefault();
+        if (e.shiftKey) folderInputRef.current?.click();
+        else openImport();
+      } else if ((k === ',' || e.code === 'Comma') && !e.shiftKey) {
+        e.preventDefault();
+        openPreferences();
+      } else if (k === '0' && !e.shiftKey) {
         e.preventDefault();
         if (view3D) canvas3DRef.current?.resetCam();
         else canvasRef.current?.fit();
@@ -2029,13 +2054,10 @@ function AppBody() {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [saveSession, view3D]);
+  }, [macDesktop, saveSession, view3D]);
 
   return (
     <div className={`app${hasRobots ? '' : ' is-welcome'}`}>
-      {/* The web has no native menu — the shared spec renders as a DOM
-          menubar. Desktop keeps its native menu and never mounts this. */}
-      {!IS_DESKTOP && <MenuBar menus={menuSpec} onCommand={runMenuCommand} />}
       <header
         className="toolbar workspace-toolbar"
         data-tauri-drag-region="deep"
@@ -2047,6 +2069,9 @@ function AppBody() {
         {hasRobots && <button className="btn accent import-action" onClick={openImport}><Icon name="import" />{tr('robots.import')}</button>}
         <input ref={importInputRef} type="file" multiple hidden onChange={(e) => { if (e.target.files?.length) void importFiles(e.target.files); e.target.value = ''; }} />
         {hasRobots && <button className="btn accent import-folder-action" onClick={() => folderInputRef.current?.click()} title={tr('library.importFolderHint')}><Icon name="folder" />{tr('library.importFolder')}</button>}
+        {hasRobots && !macDesktop && (
+          <ToolbarMenu label={tr('menu.file')} items={toolbarMenuItems} onCommand={runMenuCommand} align="start" />
+        )}
         <input
           ref={folderInputRef}
           type="file"
@@ -2082,19 +2107,25 @@ function AppBody() {
           if (!isSessionFileName(file.name)) { setErrors([{ fileName: sanitizeDisplayPath(file.name), message: tr('import.notSession') }]); return; }
           void importFiles([file]);
         }} />
+        {hasRobots && <span className="toolbar-divider" aria-hidden="true" />}
         {hasRobots && <button className="tool-btn square" title={tr('workspace.home')} aria-label={tr('workspace.home')} onClick={clearAll}><Icon name="home" /></button>}
+        {hasRobots && <span className="toolbar-divider" aria-hidden="true" />}
         {hasRobots && <div className="history-controls">
           <button className="tool-btn square" data-session-history="undo" title={tr('workspace.undo')} aria-label={tr('workspace.undo')} disabled={!canUndo} onClick={undoSession}><Icon name="undo" /></button>
           <button className="tool-btn square" data-session-history="redo" title={tr('workspace.redo')} aria-label={tr('workspace.redo')} disabled={!canRedo} onClick={redoSession}><Icon name="redo" /></button>
         </div>}
-        {hasRobots && (SHOW_PROJECT_SUPPORT ? <StarLink className="tool-btn toolbar-github" /> : <a className="tool-btn square toolbar-github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub" onClick={openGithub}><Icon name="github" size={18} /></a>)}
         <span className="toolbar-spacer" data-tauri-drag-region="" />
+        {hasRobots && (SHOW_PROJECT_SUPPORT ? <StarLink className="tool-btn toolbar-github" /> : <a className="tool-btn square toolbar-github" href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub" onClick={openGithub}><Icon name="github" size={18} /></a>)}
+        {hasRobots && <span className="toolbar-divider" aria-hidden="true" />}
         {/* Save moved to the File menu (2026-10-06): the menu bar is the
             complete entry point, so the workspace keeps only controls that
             benefit from sitting next to the field. */}
         {/* The ? help entry is back (removed with 0cef73b, restored
             2026-10-10): it opens the quick guide, whose footer carries the
             keyboard-shortcuts list — the old ⋯ menu item moved in there. */}
+        {!hasRobots && !macDesktop && (
+          <ToolbarMenu label={tr('menu.file')} items={toolbarMenuItems} onCommand={runMenuCommand} compact align="end" />
+        )}
         <button className="tool-btn square" aria-label={tr('menu.userGuide')} title={tr('menu.userGuide')} onClick={() => setShowGuide(true)}><Icon name="help" /></button>
         <button className="tool-btn square" aria-label={tr('prefs.title')} title={tr('prefs.title')} onClick={openPreferences}><Icon name="settings" /></button>
       </header>
@@ -2112,7 +2143,7 @@ function AppBody() {
               onLocate={(issue) => { setCompareOpen(false); setInspectorMode('checks'); jumpToIssue(issue.closestT, [issue.aId, issue.bId]); }}
               onDelay={() => { playback.setPlaying(false); setComposerOpen(false); setRobots(delayPracticeB); setT(0); }}
               onRestart={startFirstCheck} onExit={exitFirstCheck} />}
-            {hasExample && <div className="example-notice"><strong>{tr('welcome.exampleBadge')}</strong><span>{tr('welcome.exampleNotice')}</span><button className="btn small" onClick={exitExample}>{tr('welcome.exitExample')}</button></div>}
+            {hasExample && <div className="example-notice"><strong>{tr('welcome.exampleBadge')}</strong><span title={tr('welcome.exampleNotice')}>{tr('welcome.exampleNotice')}</span><button className="btn small" onClick={exitExample}>{tr('welcome.exitExample')}</button></div>}
             <div className="canvas-slot">
               {/* The import page stays clean: the field picker, its construction
                   variant and the 2D/3D switch only become useful once there is
@@ -2291,7 +2322,7 @@ function AppBody() {
                             : 'entry.needLog',
                       )}
                     </p>
-                    <button type="button" className="btn small" onClick={() => setCompareOpen(false)}>
+                    <button type="button" className="tool-btn compare-empty-close" onClick={() => setCompareOpen(false)}>
                       {compareText(lang, 'close')}
                     </button>
                   </div>
@@ -2370,46 +2401,54 @@ function AppBody() {
       {bleShareOpen && <ShareDialog onClose={() => { setBleShareOpen(false); if (IS_DESKTOP) void bleCancel().catch(() => undefined); }} onReceived={(files) => { setBleShareOpen(false); void importFiles(files.map(({ name, data }) => new File([new Uint8Array(data)], name))); }} />}
       {showGuide && <GuideDialog onClose={() => setShowGuide(false)} onOpenShortcuts={() => { setShowGuide(false); setShowHelp(true); }} onOpenUrl={openExternalUrl} />}
       {showHelp && <Dialog title={tr('help.title')} onClose={() => setShowHelp(false)} className="help-dialog">
-        <p className="help-intro">{tr('help.intro')}</p>
-        <div className="help-groups">
-          <section>
-            <h3>{tr('help.group.playback')}</h3>
-            <HelpRow keys="Space" label={`${tr('timeline.play')} / ${tr('timeline.pause')}`} />
-            <HelpRow keys="← / →" label={`${tr('timeline.stepBack')} / ${tr('timeline.stepForward')} · ⇧ 2 s`} />
-            <HelpRow keys="Home" label={tr('timeline.rewind')} />
-            <HelpRow keys="End" label={tr('help.playbackEnd')} />
-            <HelpRow keys="⇧ , / ⇧ ." label={tr('timeline.playbackSpeed')} />
-          </section>
-          <section>
-            <h3>{tr('help.group.view')}</h3>
-            {/* The canvas-scope keys (zoom/orbit/pan/cube presets) went with
-                the canvas focus feature (user 2026-10-07) — scrubbing, refit
-                and the view toggle are global and stay listed. */}
-            <HelpRow keys="0" label={tr('canvas.fit')} />
-            <HelpRow keys="V" label={tr('help.viewToggle')} />
-          </section>
-          <section>
-            <h3>{tr('help.group.robot')}</h3>
-            <HelpRow keys=", / ." label={tr('help.switchRobot')} />
-            <HelpRow keys="H" label={tr('help.hideShow')} />
-            <HelpRow keys="M" label={tr('robots.mirror')} />
-            <HelpRow keys="E" label={tr('sequence.arrange')} />
-          </section>
-          <section>
-            <h3>{tr('sequence.arrange')}</h3>
-            <HelpRow keys="Esc" label={tr('sequence.back')} />
-            <HelpRow keys="← / →" label={`${tr('help.composerMove')} · ⇧ 1 s`} />
-            <HelpRow keys="Del / ⌫" label={tr('help.deleteClip')} />
-            <HelpRow keys="⇧ F10" label={tr('sequence.removeRoute')} />
-          </section>
-          <section>
-            <h3>{tr('workspace.more')}</h3>
-            <HelpRow keys="⌘Z / Ctrl+Z" label={tr('workspace.undo')} />
-            <HelpRow keys="⇧⌘Z / Ctrl+⇧Z" label={tr('workspace.redo')} />
-            <HelpRow keys="?" label={tr('help.title')} />
-          </section>
+        <header className="dialog-header">
+          <h2 className="dialog-title">{tr('help.title')}</h2>
+          <button type="button" className="dialog-close" aria-label={tr('ble.close')} title={tr('ble.close')} onClick={() => setShowHelp(false)}>
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <div className="help-body">
+          <p className="help-intro">{tr('help.intro')}</p>
+          <div className="help-groups">
+            <section>
+              <h3>{tr('help.group.playback')}</h3>
+              <HelpRow keys="Space" label={`${tr('timeline.play')} / ${tr('timeline.pause')}`} />
+              <HelpRow keys="← / →" label={`${tr('timeline.stepBack')} / ${tr('timeline.stepForward')} · ⇧ 2 s`} />
+              <HelpRow keys="Home" label={tr('timeline.rewind')} />
+              <HelpRow keys="End" label={tr('help.playbackEnd')} />
+              <HelpRow keys="⇧ , / ⇧ ." label={tr('timeline.playbackSpeed')} />
+            </section>
+            <section>
+              <h3>{tr('help.group.view')}</h3>
+              {/* The canvas-scope keys (zoom/orbit/pan/cube presets) went with
+                  the canvas focus feature (user 2026-10-07) — scrubbing, refit
+                  and the view toggle are global and stay listed. */}
+              <HelpRow keys="0" label={tr('canvas.fit')} />
+              <HelpRow keys="V" label={tr('help.viewToggle')} />
+            </section>
+            <section>
+              <h3>{tr('help.group.robot')}</h3>
+              <HelpRow keys=", / ." label={tr('help.switchRobot')} />
+              <HelpRow keys="H" label={tr('help.hideShow')} />
+              <HelpRow keys="M" label={tr('robots.mirror')} />
+              <HelpRow keys="E" label={tr('sequence.arrange')} />
+            </section>
+            <section>
+              <h3>{tr('sequence.arrange')}</h3>
+              <HelpRow keys="Esc" label={tr('sequence.back')} />
+              <HelpRow keys="← / →" label={`${tr('help.composerMove')} · ⇧ 1 s`} />
+              <HelpRow keys="Del / ⌫" label={tr('help.deleteClip')} />
+              <HelpRow keys="⇧ F10" label={tr('sequence.removeRoute')} />
+            </section>
+            <section>
+              <h3>{tr('workspace.more')}</h3>
+              <HelpRow keys="⌘Z / Ctrl+Z" label={tr('workspace.undo')} />
+              <HelpRow keys="⇧⌘Z / Ctrl+⇧Z" label={tr('workspace.redo')} />
+              <HelpRow keys="?" label={tr('help.title')} />
+            </section>
+          </div>
+          <p className="help-desktop-hint">{tr('help.hint.desktop')}</p>
         </div>
-        <p className="help-desktop-hint">{tr('help.hint.desktop')}</p>
       </Dialog>}
       </div>
     </div>
