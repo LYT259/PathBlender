@@ -640,7 +640,7 @@ await page.setInputFiles('.cf-panel input[type="file"]', `${process.cwd()}/asset
 await page.waitForTimeout(400);
 check('custom-field image loads', (await page.locator('.cf-panel').count()) === 1 && errors.length === 0);
 await page.screenshot({ path: `${SHOTS}/10-custom-field.png` });
-await page.locator('.cf-panel .btn.small').last().click();
+await page.locator('.cf-panel').getByRole('button', { name: 'Cancel', exact: true }).click();
 await pickCombobox(seasonSelect, 'rebuilt-2026');
 await page.waitForTimeout(300);
 
